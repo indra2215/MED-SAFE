@@ -364,10 +364,22 @@ function resetLabelResults() {
     setLabelMessage(labelError, "");
 }
 
+function verdictBanner(pair, prefix = "") {
+    const banner = resultText("div", prefix + pair.verdictText, "risk-badge label-verdict");
+    banner.dataset.verdict = pair.verdict;
+    return banner;
+}
+
 function renderLabelResults(data) {
+    const priority = ["none_found", "cannot_check", "ask_doctor", "do_not_combine"];
+    const topPair = data.pairs.reduce((highest, pair) =>
+        priority.indexOf(pair.verdict) > priority.indexOf(highest?.verdict) ? pair : highest, null);
+    if (topPair) resultsList.append(verdictBanner(topPair, "Overall (most severe pair): "));
+
     for (const pair of data.pairs) {
         const card = resultText("div", "", "interaction-card");
         card.append(resultText("h3", `${pair.drugA} + ${pair.drugB}`));
+        if (pair.verdictText) card.append(verdictBanner(pair));
         if (pair.status === "label_mention") {
             card.append(resultText("p", "Mention in label text"));
             for (const excerpt of pair.excerpts) {
@@ -379,7 +391,7 @@ function renderLabelResults(data) {
             if (pair.flagged_contraindicated) {
                 card.append(resultText("p", "An excerpt contains “contraindicated”. Read the excerpt in context."));
             }
-        } else {
+        } else if (pair.status === "not_found_in_labels") {
             card.append(resultText("p", pair.message), resultText("p", pair.source, "disclaimer"));
         }
         resultsList.append(card);
@@ -420,6 +432,7 @@ async function checkLabelInteractions() {
         const data = await response.json();
         if (pendingLabelCheck !== controller) return;
         if (!response.ok) {
+            if (Array.isArray(data.pairs)) renderLabelResults(data);
             const message = typeof data.detail === "string" ? data.detail : "Could not check FDA drug labels. Try again.";
             setLabelMessage(labelError, message);
             labelRetry.classList.remove("hidden");

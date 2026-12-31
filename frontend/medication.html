@@ -56,6 +56,19 @@
             margin-bottom: 20px;
         }
 
+        .label-verdict {
+            display: block;
+            padding: 12px 16px;
+            border-radius: var(--radius-md);
+            font-size: 1.125rem;
+            font-weight: 700;
+        }
+
+        .label-verdict[data-verdict="do_not_combine"] { background: #fee2e2; color: #991b1b; }
+        .label-verdict[data-verdict="ask_doctor"] { background: #ffedd5; color: #9a3412; }
+        .label-verdict[data-verdict="none_found"] { background: #dcfce7; color: #14532d; }
+        .label-verdict[data-verdict="cannot_check"] { background: #e2e8f0; color: #334155; }
+
         .hidden {
             display: none;
         }

@@ -72,6 +72,8 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual(result["status"], "label_mention")
         self.assertEqual(result["source"], "FDA drug label (openFDA)")
         self.assertTrue(result["flagged_contraindicated"])
+        self.assertEqual(result["verdict"], "do_not_combine")
+        self.assertEqual(result["verdictText"], "Do not combine. Ask your doctor or pharmacist.")
         self.assertEqual(result["labelDrug"], ["Fixture Brand"])
         self.assertEqual(result["excerpts"], [
             {"labelDrug": "Fixture Brand", "text": text, "labelSetId": "test-testalpha"}
@@ -88,12 +90,18 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual(result["message"], interactions.NO_MENTION)
         self.assertEqual(result["excerpts"], [])
         self.assertFalse(result["flagged_contraindicated"])
+        self.assertEqual(result["verdict"], "none_found")
+        self.assertEqual(result["verdictText"],
+                         "No known interaction found in FDA label data. This is not a guarantee.")
 
     def test_unknown_drug_is_reported_separately(self):
         self.labels = {"testalpha": [label("TestAlpha")]}
         data = self.check("TestAlpha", "TestBtea")
         self.assertEqual(data["unknownDrugs"], [{"status": "drug_not_found", "name": "TestBtea"}])
-        self.assertEqual(data["pairs"], [])
+        pair = data["pairs"][0]
+        self.assertEqual(pair["status"], "drug_not_found")
+        self.assertEqual(pair["verdict"], "cannot_check")
+        self.assertEqual(pair["verdictText"], "We couldn't check this combination.")
         self.assertCountEqual(self.lookups, ["testalpha", "testbtea"])
 
     def test_brand_and_plural_class_are_compared_in_both_directions(self):
@@ -104,10 +112,38 @@ class LabelCheckTests(unittest.TestCase):
         }
         pair = self.check("TestAlpha", "Brand Beta")["pairs"][0]
         self.assertEqual(pair["labelDrug"], ["Brand Alpha", "Brand Beta"])
+        self.assertEqual(pair["verdict"], "ask_doctor")
+        self.assertEqual(pair["verdictText"], "Ask your doctor or pharmacist before using together.")
         self.assertEqual([entry["text"] for entry in pair["excerpts"]], [
             "The fixture mentions, e.g. Sample-Class Drugs.",
             "Brand Alpha also appears here.",
         ])
+
+    def test_negated_contraindications_keep_the_mention_without_the_flag(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha", text=(
+                "The fixture says TestBeta is NOT contraindicated. "
+                "TestBeta was marked not contraindicated. "
+                "TestBeta is no longer contraindicated."
+            ))],
+            "testbeta": [label("TestBeta")],
+        }
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        self.assertEqual(pair["status"], "label_mention")
+        self.assertEqual(pair["verdict"], "ask_doctor")
+        self.assertFalse(pair["flagged_contraindicated"])
+        self.assertEqual(len(pair["excerpts"]), 3)
+
+    def test_negation_does_not_hide_a_second_occurrence_in_the_excerpt(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha", text=(
+                "TestBeta is not contraindicated in the first fixture; in the second it is contraindicated."
+            ))],
+            "testbeta": [label("TestBeta")],
+        }
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        self.assertTrue(pair["flagged_contraindicated"])
+        self.assertEqual(pair["verdict"], "do_not_combine")
 
     def test_partial_brand_and_combination_generic_do_not_resolve(self):
         self.labels = {
@@ -125,9 +161,27 @@ class LabelCheckTests(unittest.TestCase):
         self.labels = {"testalpha": 503, "testbeta": [label("TestBeta")]}
         response = self.client.post("/interactions/check", json={"drugs": ["TestAlpha", "TestBeta"]})
         self.assertEqual(response.status_code, 503)
-        self.assertEqual(response.json(), {"detail": "FDA drug labels are temporarily unavailable. Try again later."})
+        data = response.json()
+        self.assertEqual(data["detail"], "FDA drug labels are temporarily unavailable. Try again later.")
+        self.assertEqual(data["unknownDrugs"], [])
+        pair = data["pairs"][0]
+        self.assertEqual(pair["status"], "data_source_failed")
+        self.assertEqual(pair["verdict"], "cannot_check")
+        self.assertEqual(pair["verdictText"], "We couldn't check this combination.")
         self.assertEqual(self.lookups.count("testalpha"), 2)
         self.assertNotIn("testalpha", interactions.cache)
+
+    def test_one_failed_lookup_preserves_the_verdict_for_unaffected_pairs(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha", text="TestBeta is contraindicated in this fixture.")],
+            "testbeta": [label("TestBeta")],
+            "testgamma": 503,
+        }
+        response = self.client.post("/interactions/check", json={"drugs": ["TestAlpha", "TestBeta", "TestGamma"]})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual([pair["verdict"] for pair in response.json()["pairs"]], [
+            "do_not_combine", "cannot_check", "cannot_check",
+        ])
 
     def test_timeout_is_retried_once(self):
         attempts = []
@@ -143,6 +197,7 @@ class LabelCheckTests(unittest.TestCase):
         ):
             response = self.client.post("/interactions/check", json={"drugs": ["TestAlpha", "TestBeta"]})
         self.assertEqual(response.status_code, 503)
+        self.assertIsNone(response.json()["fetchedAt"])
         self.assertEqual(len(attempts), 4)
 
     def test_control_characters_are_stripped_and_cache_is_used(self):

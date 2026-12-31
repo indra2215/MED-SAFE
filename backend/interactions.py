@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from itertools import combinations
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter()
@@ -17,8 +17,14 @@ LABEL_URL = "https://api.fda.gov/drug/label.json"
 SOURCE = "FDA drug label (openFDA)"
 NO_MENTION = (
     "No interaction found in the FDA label text we checked. "
-    "This does not mean the combination is safe. Ask your pharmacist or doctor."
+    "This does not rule out an interaction. Ask your pharmacist or doctor."
 )
+VERDICT_TEXT = {
+    "do_not_combine": "Do not combine. Ask your doctor or pharmacist.",
+    "ask_doctor": "Ask your doctor or pharmacist before using together.",
+    "none_found": "No known interaction found in FDA label data. This is not a guarantee.",
+    "cannot_check": "We couldn't check this combination.",
+}
 LABEL_LIMIT = 25
 LOOKUP_TIMEOUT = 5
 CACHE_SECONDS = 24 * 60 * 60
@@ -28,6 +34,7 @@ MAX_TRACKED_IPS = 4096
 
 SENTENCE_BREAK = re.compile(r"(?<!\b[a-zA-Z]\.[a-zA-Z]\.)(?<=[.!?])\s+|\r?\n[ \t]*\r?\n")
 CONTRAINDICATED = re.compile(r"\bcontraindicated\b", re.IGNORECASE)
+CONTRAINDICATION_NEGATION = re.compile(r"\b(?:not|no\s+longer)\s+\Z", re.IGNORECASE)
 COMBINATION = re.compile(r"\s+and\s+|[,+;/]")
 
 
@@ -192,8 +199,15 @@ def find_excerpts(name: str, labels: tuple[Label, ...], mentions: re.Pattern) ->
     return excerpts
 
 
+def has_contraindication(text: str) -> bool:
+    return any(
+        not CONTRAINDICATION_NEGATION.search(text, 0, match.start())
+        for match in CONTRAINDICATED.finditer(text)
+    )
+
+
 @router.post("/interactions/check")
-async def check_labels(body: CheckRequest, request: Request) -> dict:
+async def check_labels(body: CheckRequest, request: Request, response: Response) -> dict:
     enforce_rate_limit(request)
     names = {}
     for name in body.drugs:
@@ -205,37 +219,60 @@ async def check_labels(body: CheckRequest, request: Request) -> dict:
         # Resolve distinct drugs in parallel so the two upstream attempts fit
         # within the browser's deadline even when the input has ten names.
         results = await asyncio.gather(*(lookup(client, name) for name in names.values()), return_exceptions=True)
-    if any(isinstance(result, OpenFDAUnavailable) for result in results):
-        raise HTTPException(503, "FDA drug labels are temporarily unavailable. Try again later.")
-    for result in results:
+    known = {}
+    unknown = []
+    unavailable = set()
+    fetch_times = []
+    for name, result in zip(names.values(), results):
+        if isinstance(result, OpenFDAUnavailable):
+            unavailable.add(name)
+            continue
         if isinstance(result, BaseException):
             raise result
-
-    known = []
-    unknown = []
-    for name, result in zip(names.values(), results):
+        fetch_times.append(result.fetched_at)
         if result.labels:
-            known.append((name, result.labels, mention_pattern(name, result.labels)))
+            known[name] = (result.labels, mention_pattern(name, result.labels))
         else:
             unknown.append({"status": "drug_not_found", "name": name})
 
     pairs = []
-    for (name_a, labels_a, pattern_a), (name_b, labels_b, pattern_b) in combinations(known, 2):
-        excerpts = find_excerpts(name_a, labels_a, pattern_b) + find_excerpts(name_b, labels_b, pattern_a)
+    for name_a, name_b in combinations(names.values(), 2):
+        excerpts = []
+        flagged = False
+        if name_a in unavailable or name_b in unavailable:
+            status, verdict = "data_source_failed", "cannot_check"
+        elif name_a not in known or name_b not in known:
+            status, verdict = "drug_not_found", "cannot_check"
+        else:
+            labels_a, pattern_a = known[name_a]
+            labels_b, pattern_b = known[name_b]
+            excerpts = find_excerpts(name_a, labels_a, pattern_b) + find_excerpts(name_b, labels_b, pattern_a)
+            flagged = any(has_contraindication(excerpt["text"]) for excerpt in excerpts)
+            if excerpts:
+                status = "label_mention"
+                verdict = "do_not_combine" if flagged else "ask_doctor"
+            else:
+                status, verdict = "not_found_in_labels", "none_found"
         pair = {
             "drugA": name_a,
             "drugB": name_b,
-            "status": "label_mention" if excerpts else "not_found_in_labels",
+            "status": status,
             "excerpts": excerpts,
             "source": SOURCE,
             "labelDrug": list(dict.fromkeys(excerpt["labelDrug"] for excerpt in excerpts)),
-            "flagged_contraindicated": any(CONTRAINDICATED.search(excerpt["text"]) for excerpt in excerpts),
+            "flagged_contraindicated": flagged,
+            "verdict": verdict,
+            "verdictText": VERDICT_TEXT[verdict],
         }
-        if not excerpts:
+        if status == "not_found_in_labels":
             pair["message"] = NO_MENTION
         pairs.append(pair)
-    return {
+    payload = {
         "pairs": pairs,
         "unknownDrugs": unknown,
-        "fetchedAt": min(result.fetched_at for result in results).isoformat(),
+        "fetchedAt": min(fetch_times).isoformat() if fetch_times else None,
     }
+    if unavailable:
+        response.status_code = 503
+        payload["detail"] = "FDA drug labels are temporarily unavailable. Try again later."
+    return payload
