@@ -324,21 +324,10 @@ function renderProfiles() {
       card.classList.add("manage-mode");
     }
 
+    const relationship = profile.relationship || "Family";
     const selectBtn = document.createElement("button");
     selectBtn.type = "button";
     selectBtn.className = "profile-card-trigger";
-    if (manageMode) {
-      selectBtn.setAttribute("aria-label", `${profile.name} (${profile.relationship})`);
-    } else {
-      selectBtn.setAttribute(
-        "aria-label",
-        `Select ${profile.name} (${profile.relationship})`
-      );
-      selectBtn.addEventListener("click", () => {
-        setActiveProfile({ id: profile.id, name: profile.name });
-        window.location.href = "/medication.html";
-      });
-    }
 
     const avatar = document.createElement("div");
     avatar.className = "profile-avatar";
@@ -352,9 +341,22 @@ function renderProfiles() {
 
     const relEl = document.createElement("div");
     relEl.className = "profile-card-rel";
-    relEl.textContent = profile.relationship || "Family";
+    relEl.textContent = relationship;
 
     selectBtn.append(avatar, nameEl, relEl);
+    if (manageMode) {
+      selectBtn.setAttribute("aria-label", `${profile.name} (${relationship})`);
+    } else {
+      const checkLabel = document.createElement("span");
+      checkLabel.className = "btn btn-primary btn-sm profile-medicines-link";
+      checkLabel.textContent = "Check interactions";
+      selectBtn.appendChild(checkLabel);
+      selectBtn.setAttribute("aria-label", `Check interactions for ${profile.name} (${relationship})`);
+      selectBtn.addEventListener("click", () => {
+        setActiveProfile({ id: profile.id, name: profile.name });
+        window.location.href = "/medication.html";
+      });
+    }
     card.appendChild(selectBtn);
 
     if (!manageMode && profile.id === activeId) {
