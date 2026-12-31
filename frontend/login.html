@@ -13,6 +13,7 @@
 <nav id="navbar">
     <div class="container nav-container">
         <a href="index.html" class="logo">MedSafe</a>
+        <div id="activeProfileIndicator" class="active-profile-indicator hidden" aria-live="polite"></div>
     </div>
 </nav>
 
@@ -22,14 +23,27 @@
             <h1>Login to MedSafe</h1>
             <p>Continue with Google</p>
 
-            <button id="googleLoginBtn" class="btn btn-primary btn-lg">
-                Login with Google
-            </button>
+            <div style="display: flex; flex-direction: column; gap: 12px;">
+                <button id="googleLoginBtn" class="btn btn-primary btn-lg">
+                    Login with Google
+                </button>
+                <button id="demoLoginBtn" type="button" class="btn btn-outline btn-lg">
+                    Try Demo Account
+                </button>
+            </div>
 
             <p id="loginStatus" style="margin-top: 15px; color:red;"></p>
         </div>
     </div>
 </section>
+
+<footer class="footer">
+    <div class="footer-bottom">
+        <div class="container">
+            <p>General information only. MedSafe is not a substitute for professional medical advice, diagnosis or treatment. In an emergency, call your local emergency number.</p>
+        </div>
+    </div>
+</footer>
 
 </body>
 </html>

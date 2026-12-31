@@ -1,9 +1,4 @@
 fastapi
 uvicorn
-transformers
-torch
-numpy
-python-dotenv
-huggingface_hub
-accelerate
-sentencepiece
+pydantic>=2,<3
+httpx

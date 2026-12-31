@@ -1,0 +1,107 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isSignedInUser(uid) {
+      return request.auth != null && request.auth.uid == uid;
+    }
+
+    function isStringList(val) {
+      return val is list
+        && val.size() <= 50
+        && (val.size() == 0 || val[0] is string)
+        && (val.size() <= 1 || val[1] is string)
+        && (val.size() <= 2 || val[2] is string)
+        && (val.size() <= 3 || val[3] is string)
+        && (val.size() <= 4 || val[4] is string)
+        && (val.size() <= 5 || val[5] is string)
+        && (val.size() <= 6 || val[6] is string)
+        && (val.size() <= 7 || val[7] is string)
+        && (val.size() <= 8 || val[8] is string)
+        && (val.size() <= 9 || val[9] is string);
+    }
+
+    function isValidProfile(data) {
+      return data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 40
+        && data.allergies is list
+        && isStringList(data.allergies)
+        && data.conditions is list
+        && isStringList(data.conditions)
+        && (!('weight' in data)
+          || data.weight == null
+          || (data.weight is number && data.weight > 0 && data.weight <= 500))
+        && (!('notes' in data)
+          || (data.notes is string && data.notes.size() <= 500));
+    }
+
+    function isValidMedication(data) {
+      return data.keys().hasOnly([
+          'name', 'strength', 'form', 'dose', 'frequency', 'startDate',
+          'endDate', 'prescribedBy', 'purpose', 'notes', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.name.matches('.*[^[:space:]].*')
+        && data.get('strength', '') is string
+        && data.get('form', '') in [
+          '', 'Tablet', 'Capsule', 'Syrup', 'Injection', 'Cream', 'Drops', 'Inhaler', 'Other'
+        ]
+        && data.get('dose', '') is string
+        && data.get('frequency', '') in [
+          '', 'Once daily', 'Twice daily', 'Three times daily', 'Every 8 hours',
+          'As needed', 'Weekly', 'Other'
+        ]
+        && data.get('prescribedBy', '') is string
+        && data.get('purpose', '') is string
+        && data.get('notes', '') is string
+        && data.get('notes', '').size() <= 300
+        && data.startDate is timestamp
+        && (data.get('endDate', null) == null
+          || (data.endDate is timestamp && data.endDate >= data.startDate))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    match /users/{uid} {
+      allow read, write: if isSignedInUser(uid);
+
+      match /profiles/{profileId} {
+        allow read, delete: if isSignedInUser(uid);
+        allow create, update: if isSignedInUser(uid) && isValidProfile(request.resource.data);
+
+        match /medications/{medId} {
+          allow read, delete: if isSignedInUser(uid);
+
+          function canSaveMedication() {
+            return isSignedInUser(uid)
+              && existsAfter(/databases/$(database)/documents/users/$(uid)/profiles/$(profileId))
+              && isValidMedication(request.resource.data);
+          }
+
+          // Each new medication occupies one of 50 slots.
+          allow create: if canSaveMedication()
+            && medId.matches('slot-(0[1-9]|[1-4][0-9]|50)')
+            && request.resource.data.createdAt == request.time;
+          allow update: if canSaveMedication()
+            && request.resource.data.createdAt == resource.data.get('createdAt', request.time);
+        }
+
+        match /{subcollection}/{subdocument=**} {
+          allow read, write: if isSignedInUser(uid) && subcollection != 'medications';
+        }
+      }
+
+      match /{otherCollection}/{docId=**} {
+        allow read, write: if isSignedInUser(uid) && otherCollection != 'profiles';
+      }
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

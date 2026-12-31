@@ -56,19 +56,51 @@
             margin-bottom: 20px;
         }
 
+        .label-verdict {
+            display: block;
+            padding: 12px 16px;
+            border-radius: var(--radius-md);
+            font-size: 1.125rem;
+            font-weight: 700;
+            background: var(--verdict-background);
+            color: var(--verdict-color);
+        }
+
+        #resultsList [data-verdict="do_not_combine"] { --verdict-background: #fee2e2; --verdict-color: #991b1b; }
+        #resultsList [data-verdict="ask_doctor"] { --verdict-background: #ffedd5; --verdict-color: #9a3412; }
+        #resultsList [data-verdict="none_found"] { --verdict-background: #dcfce7; --verdict-color: #14532d; }
+        #resultsList [data-verdict="cannot_check"] { --verdict-background: #e2e8f0; --verdict-color: #334155; }
+
+        .interaction-card[data-verdict] { border-left-color: var(--verdict-color); }
+
+        .label-mentions { align-items: center; }
+
+        .label-excerpt { margin-block: 16px; }
+
+        .label-quote {
+            white-space: pre-wrap;
+            overflow-wrap: anywhere;
+        }
+
+        .label-details summary { cursor: pointer; }
+
         .hidden {
             display: none;
         }
     </style>
 </head>
 
-<body>
+<body data-requires-profile="true">
 
     <!-- NAVBAR -->
     <nav id="navbar">
         <div class="container nav-container">
             <a href="index.html" class="logo"><i class="fas fa-pills"></i> MedSafe</a>
-            <button id="logoutBtn" class="btn btn-outline">Logout</button>
+            <div class="nav-actions profiles-nav-actions">
+                <a href="medications.html" class="active-profile-switch">Medications</a>
+                <div id="activeProfileIndicator" class="active-profile-indicator hidden" aria-live="polite"></div>
+                <button id="logoutBtn" class="btn btn-outline">Logout</button>
+            </div>
         </div>
     </nav>
 
@@ -76,12 +108,40 @@
     <div class="med-wrapper">
 
         <div class="med-box">
+            <div id="demoMedBanner" class="demo-mode-banner hidden" role="status" aria-live="polite">
+                <div>
+                    <strong>Demo Mode</strong> — Sample medicines are preloaded for this profile. Add, remove, or click <strong>Check Interactions</strong> to compare pairs.
+                </div>
+                <a href="profiles.html" class="active-profile-switch">Switch profile</a>
+            </div>
             <h1 class="med-title">Medication Interaction Checker</h1>
-            <p class="med-sub">Add your medicines below & run AI analysis</p>
+            <p class="med-sub">Add your medicines below &amp; compare pairs</p>
 
             <div class="form-group">
-                <label>Medication Name</label>
-                <input type="text" id="medName" placeholder="e.g. Paracetamol"/>
+                <label for="medName">Medication Name</label>
+                <input type="text" id="medName" list="demoMedSuggestions" maxlength="60" placeholder="e.g. Paracetamol"/>
+                <datalist id="demoMedSuggestions">
+                    <option value="Aspirin"></option>
+                    <option value="Atorvastatin"></option>
+                    <option value="Cetirizine"></option>
+                    <option value="Clopidogrel"></option>
+                    <option value="Ibuprofen"></option>
+                    <option value="Lisinopril"></option>
+                    <option value="Metformin"></option>
+                    <option value="Montelukast"></option>
+                    <option value="Omeprazole"></option>
+                    <option value="Paracetamol"></option>
+                    <option value="Warfarin"></option>
+                </datalist>
+            </div>
+
+            <div id="demoQuickAdd" class="demo-quick-meds hidden">
+                <span class="demo-quick-label">Quick add for comparison:</span>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Warfarin" data-quick-dosage="5mg" data-quick-freq="once daily">+ Warfarin</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Ibuprofen" data-quick-dosage="400mg" data-quick-freq="as needed">+ Ibuprofen</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Aspirin" data-quick-dosage="75mg" data-quick-freq="once daily">+ Aspirin</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Omeprazole" data-quick-dosage="20mg" data-quick-freq="once daily">+ Omeprazole</button>
+                <button type="button" class="btn btn-outline btn-sm" data-quick-med="Clopidogrel" data-quick-dosage="75mg" data-quick-freq="once daily">+ Clopidogrel</button>
             </div>
 
             <div class="form-row">
@@ -107,9 +167,10 @@
 
             <h3 style="margin-top:30px;">Your Medicines</h3>
             <div id="medList"></div>
+            <p id="labelAllergyNotice" role="status" class="hidden"></p>
 
             <div class="form-actions">
-                <button id="checkInteractionsBtn" class="btn btn-success btn-lg">
+                <button id="checkLabelInteractionsBtn" class="btn btn-success btn-lg">
                     Check Interactions
                 </button>
                 <button id="clearAllBtn" class="btn btn-outline">
@@ -122,9 +183,21 @@
         <div id="resultsSection" class="med-box hidden">
             <h2>Interaction Results</h2>
             <div id="resultsList"></div>
+            <p id="labelCheckStatus" role="status" class="hidden"></p>
+            <p id="labelCheckError" role="alert" class="profiles-error-box hidden"></p>
+            <button id="labelCheckRetry" type="button" class="btn btn-outline hidden">Try again</button>
+            <p id="labelCheckDisclaimer" class="disclaimer hidden">Based on FDA label text. Not a complete or certified interaction database.</p>
         </div>
 
     </div>
+
+    <footer class="footer">
+        <div class="footer-bottom">
+            <div class="container">
+                <p>General information only. MedSafe is not a substitute for professional medical advice, diagnosis or treatment. In an emergency, call your local emergency number.</p>
+            </div>
+        </div>
+    </footer>
 
     <script type="module" src="script.js"></script>
 
