@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from itertools import combinations
 
 import httpx
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
 router = APIRouter()
@@ -26,6 +26,7 @@ VERDICT_TEXT = {
     "cannot_check": "We couldn't check this combination.",
 }
 LABEL_LIMIT = 25
+SEARCH_LIMIT = 10
 LOOKUP_TIMEOUT = 5
 CACHE_SECONDS = 24 * 60 * 60
 CACHE_SIZE = 512
@@ -36,6 +37,16 @@ SENTENCE_BREAK = re.compile(r"(?<!\b[a-zA-Z]\.[a-zA-Z]\.)(?<=[.!?])\s+|\r?\n[ \t
 CONTRAINDICATED = re.compile(r"\bcontraindicated\b", re.IGNORECASE)
 CONTRAINDICATION_NEGATION = re.compile(r"\b(?:not|no\s+longer)\s+\Z", re.IGNORECASE)
 COMBINATION = re.compile(r"\s+and\s+|[,+;/]")
+SEARCH_SPECIAL = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/\s])')
+
+
+def clean_drug_name(name: str) -> str:
+    name = " ".join(
+        "".join(char for char in name if unicodedata.category(char) not in {"Cc", "Cf", "Cs"}).split()
+    )
+    if not 2 <= len(name) <= 60:
+        raise ValueError("Each drug name must contain 2 to 60 characters.")
+    return name
 
 
 class CheckRequest(BaseModel):
@@ -44,15 +55,7 @@ class CheckRequest(BaseModel):
     @field_validator("drugs")
     @classmethod
     def clean_names(cls, names: list[str]) -> list[str]:
-        cleaned = []
-        for name in names:
-            name = " ".join(
-                "".join(char for char in name if unicodedata.category(char) not in {"Cc", "Cf", "Cs"}).split()
-            )
-            if not 2 <= len(name) <= 60:
-                raise ValueError("Each drug name must contain 2 to 60 characters.")
-            cleaned.append(name)
-        return cleaned
+        return [clean_drug_name(name) for name in names]
 
 
 @dataclass(frozen=True)
@@ -136,9 +139,7 @@ def openfda_client() -> httpx.AsyncClient:
     return httpx.AsyncClient(timeout=LOOKUP_TIMEOUT, auth=(key, "") if key else None)
 
 
-async def fetch_labels(client: httpx.AsyncClient, name: str) -> tuple[Label, ...]:
-    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
-    search = f'openfda.generic_name:"{escaped}" OR openfda.brand_name.exact:"{escaped}"'
+async def fetch_label_records(client: httpx.AsyncClient, search: str) -> list[dict]:
     for _ in range(2):
         try:
             response = await asyncio.wait_for(
@@ -146,15 +147,55 @@ async def fetch_labels(client: httpx.AsyncClient, name: str) -> tuple[Label, ...
                 timeout=LOOKUP_TIMEOUT,
             )
             if response.status_code == 404 and response.json().get("error", {}).get("code") == "NOT_FOUND":
-                return ()
+                return []
             response.raise_for_status()
             records = response.json()["results"]
-            if not isinstance(records, list):
-                raise ValueError("Expected an openFDA results array")
-            return tuple(label for record in records if (label := parse_label(record, normalized(name))))
+            if not isinstance(records, list) or any(
+                not isinstance(record, dict) or not isinstance(record.get("openfda", {}), dict) for record in records
+            ):
+                raise ValueError("Expected an array of openFDA label records")
+            return records
         except (httpx.HTTPError, asyncio.TimeoutError, ValueError, KeyError, AttributeError, TypeError) as error:
             last_error = error
     raise OpenFDAUnavailable from last_error
+
+
+async def fetch_labels(client: httpx.AsyncClient, name: str) -> tuple[Label, ...]:
+    escaped = name.replace("\\", "\\\\").replace('"', '\\"')
+    search = f'openfda.generic_name:"{escaped}" OR openfda.brand_name.exact:"{escaped}"'
+    records = await fetch_label_records(client, search)
+    key = normalized(name)
+    return tuple(label for record in records if (label := parse_label(record, key)))
+
+
+@router.get("/drugs/search")
+async def search_drugs(request: Request, q: str = Query(min_length=2, max_length=60)) -> dict[str, list[str]]:
+    try:
+        name = clean_drug_name(q)
+    except ValueError as error:
+        raise HTTPException(422, str(error)) from error
+    enforce_rate_limit(request)
+
+    fields = ("generic_name", "brand_name")
+    # Wildcards in the exact fields match the start of a full name and are case-sensitive.
+    variants = dict.fromkeys((name, name.lower(), name.upper(), name.title()))
+    prefixes = [SEARCH_SPECIAL.sub(lambda match: "\\" + match[0], variant) for variant in variants]
+    search = " OR ".join(f"openfda.{field}.exact:{prefix}*" for field in fields for prefix in prefixes)
+    try:
+        async with openfda_client() as client:
+            records = await fetch_label_records(client, search)
+    except OpenFDAUnavailable as error:
+        raise HTTPException(503, "FDA drug labels are temporarily unavailable. Try again later.") from error
+
+    prefix = normalized(name)
+    results = {}
+    for record in records:
+        for field in fields:
+            for match in strings(record.get("openfda", {}).get(field)):
+                key = normalized(match)
+                if key.startswith(prefix):
+                    results.setdefault(key, match)
+    return {"results": list(results.values())[:SEARCH_LIMIT]}
 
 
 async def lookup(client: httpx.AsyncClient, name: str) -> Lookup:

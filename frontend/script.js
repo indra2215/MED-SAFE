@@ -1,4 +1,5 @@
 /* ---------------- FIREBASE ------------------- */
+import { BACKEND_URL } from "./config.js";
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
     getAuth,
@@ -34,10 +35,6 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const provider = new GoogleAuthProvider();
 provider.setCustomParameters({ prompt: "select_account" });
-
-/* ------------ BACKEND API (HF SPACE) ------------ */
-const API_URL = "https://indrasr-medsafe.hf.space/predict";
-const LABEL_API_URL = "https://indrasr-medsafe.hf.space/interactions/check";
 
 /* ------------ DEMO BUTTONS ------------ */
 const watchDemoBtn = document.getElementById("watchDemoBtn");
@@ -137,95 +134,6 @@ const allergyNotice = document.getElementById("labelAllergyNotice");
 let pendingLabelCheck = null;
 let profileAllergies = [];
 let allergyLookupFailed = false;
-
-const DEMO_PAIR_RULES = {
-    "aspirin|ibuprofen": {
-        interaction_level: "Moderate Interaction",
-        summary: "Taking ibuprofen with aspirin can irritate the stomach lining and may reduce low-dose aspirin's heart-protective effect.",
-        source: "Demo reference note (FDA/DailyMed NSAID labeling concepts)"
-    },
-    "ibuprofen|warfarin": {
-        interaction_level: "High Potential Interaction",
-        summary: "Major interaction: combining an NSAID like ibuprofen with warfarin can significantly increase bleeding risk.",
-        source: "Demo reference note (FDA Warfarin / NSAID labeling concepts)"
-    },
-    "aspirin|warfarin": {
-        interaction_level: "High Potential Interaction",
-        summary: "Major interaction: combining aspirin and warfarin increases the risk of serious gastrointestinal or internal bleeding.",
-        source: "Demo reference note (FDA Anticoagulant labeling concepts)"
-    },
-    "ibuprofen|lisinopril": {
-        interaction_level: "Moderate Interaction",
-        summary: "NSAIDs like ibuprofen may reduce the blood-pressure-lowering effect of lisinopril and add stress on the kidneys.",
-        source: "Demo reference note (ACE inhibitor + NSAID labeling concepts)"
-    },
-    "aspirin|lisinopril": {
-        interaction_level: "Low / Monitor",
-        summary: "Low-dose aspirin (75-81mg) is commonly co-prescribed with lisinopril, though higher NSAID doses may blunt blood pressure control.",
-        source: "Demo reference note"
-    },
-    "lisinopril|metformin": {
-        interaction_level: "Low / No Expected Interaction",
-        summary: "Frequently prescribed together for blood pressure and blood sugar management. Monitor routine kidney labs as advised by your doctor.",
-        source: "Demo reference note"
-    },
-    "ibuprofen|metformin": {
-        interaction_level: "Low / Monitor",
-        summary: "No direct interaction in occasional short-term use, though dehydration or kidney strain from frequent NSAID use should be discussed with a doctor.",
-        source: "Demo reference note"
-    },
-    "aspirin|metformin": {
-        interaction_level: "Low / No Expected Interaction",
-        summary: "No major interaction at standard low aspirin doses; monitor blood sugar as usual.",
-        source: "Demo reference note"
-    },
-    "clopidogrel|omeprazole": {
-        interaction_level: "High Potential Interaction",
-        summary: "Omeprazole can reduce activation of clopidogrel (CYP2C19 inhibition), potentially lowering its antiplatelet protection.",
-        source: "Demo reference note (FDA Clopidogrel boxed/label warning)"
-    },
-    "cetirizine|ibuprofen": {
-        interaction_level: "Low / No Expected Interaction",
-        summary: "No known significant interaction between cetirizine and ibuprofen.",
-        source: "Demo reference note"
-    },
-    "cetirizine|multivitamin": {
-        interaction_level: "Low / No Expected Interaction",
-        summary: "No known significant interaction.",
-        source: "Demo reference note"
-    },
-    "ibuprofen|multivitamin": {
-        interaction_level: "Low / No Expected Interaction",
-        summary: "No known significant interaction.",
-        source: "Demo reference note"
-    },
-    "albuterol inhaler|montelukast": {
-        interaction_level: "Low / No Expected Interaction",
-        summary: "Commonly used together in asthma care plans without a negative drug-drug interaction.",
-        source: "Demo reference note"
-    },
-    "ibuprofen|paracetamol": {
-        interaction_level: "Low / Monitor",
-        summary: "Different mechanisms; sometimes alternated when advised by a doctor, though total doses and stomach/liver limits must be respected.",
-        source: "Demo reference note"
-    },
-    "metformin|warfarin": {
-        interaction_level: "Low / Monitor",
-        summary: "No direct major interaction between metformin and warfarin; keep INR and routine blood tests monitored as directed by your doctor.",
-        source: "Demo reference note"
-    },
-    "lisinopril|warfarin": {
-        interaction_level: "Low / No Expected Interaction",
-        summary: "No direct interaction expected between lisinopril and warfarin; monitor blood pressure and INR per your care plan.",
-        source: "Demo reference note"
-    }
-};
-
-function normalizePairKey(drugA, drugB) {
-    return [drugA.trim().toLowerCase(), drugB.trim().toLowerCase()]
-        .sort()
-        .join("|");
-}
 
 function syncDemoMeds() {
     if (demoActive && activeProfile) {
@@ -416,14 +324,18 @@ async function checkLabelInteractions() {
         return;
     }
     resetLabelResults();
+    resultsBox.classList.remove("hidden");
+    if (!/^https?:\/\//i.test(BACKEND_URL)) {
+        setLabelMessage(labelError, "The medication checker backend URL is not configured.");
+        return;
+    }
     const controller = new AbortController();
     pendingLabelCheck = controller;
     labelCheckBtn.disabled = true;
-    resultsBox.classList.remove("hidden");
     setLabelMessage(labelStatus, "Checking FDA drug labels...");
     const timeout = window.setTimeout(() => controller.abort(), 15000);
     try {
-        const response = await fetch(LABEL_API_URL, {
+        const response = await fetch(`${BACKEND_URL.replace(/\/+$/, "")}/interactions/check`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ drugs: names }),
@@ -498,149 +410,6 @@ if (labelCheckBtn) {
             }
         });
     }
-}
-
-/* ------------ LEGACY API CALL / DEMO COMPARISON ------------ */
-const checkBtn = document.getElementById("checkInteractionsBtn");
-
-function showDemoResult(drug1, drug2, entry) {
-    const card = document.createElement("div");
-    card.className = "interaction-card";
-
-    const levelLower = entry.interaction_level.toLowerCase();
-    let badgeClass = "risk-moderate";
-    if (levelLower.includes("high")) {
-        card.classList.add("high");
-        badgeClass = "risk-high";
-    } else if (levelLower.includes("low")) {
-        card.classList.add("low");
-        badgeClass = "risk-low";
-    }
-
-    const badge = document.createElement("div");
-    badge.className = `risk-badge ${badgeClass}`;
-    badge.textContent = entry.interaction_level;
-
-    const title = document.createElement("h3");
-    title.textContent = `${drug1} + ${drug2}`;
-
-    const summary = document.createElement("p");
-    summary.textContent = entry.summary;
-
-    const source = document.createElement("p");
-    source.className = "disclaimer";
-    source.textContent = `${entry.source} — Demo preview only, not medical advice.`;
-
-    card.append(badge, title, summary, source);
-    resultsList.appendChild(card);
-}
-
-if (checkBtn) {
-    checkBtn.addEventListener("click", async () => {
-
-        resultsList.textContent = "";
-        resultsBox.classList.remove("hidden");
-
-        if (meds.length < 2) {
-            alert("Add at least two medications.");
-            return;
-        }
-
-        const pairs = [];
-        for (let i = 0; i < meds.length; i++) {
-            for (let j = i + 1; j < meds.length; j++) {
-                pairs.push([meds[i].name, meds[j].name]);
-            }
-        }
-
-        checkBtn.disabled = true;
-        const originalText = checkBtn.textContent;
-        checkBtn.textContent = "Comparing...";
-
-        try {
-            for (const [d1, d2] of pairs) {
-                if (demoActive) {
-                    const key = normalizePairKey(d1, d2);
-                    const demoMatch = DEMO_PAIR_RULES[key];
-                    if (demoMatch) {
-                        showDemoResult(d1, d2, demoMatch);
-                        continue;
-                    }
-                }
-
-                try {
-                    const controller = new AbortController();
-                    const timerId = window.setTimeout(() => controller.abort(), 7000);
-                    const response = await fetch(API_URL, {
-                        method: "POST",
-                        headers: {
-                            "Content-Type": "application/json"
-                        },
-                        body: JSON.stringify({
-                            drug1: d1,
-                            drug2: d2
-                        }),
-                        signal: controller.signal
-                    });
-                    window.clearTimeout(timerId);
-
-                    const data = await response.json();
-
-                    if (data.success) {
-                        showResult(data.data);
-                    } else if (demoActive) {
-                        showDemoResult(d1, d2, {
-                            interaction_level: "Demo Comparison Unavailable",
-                            summary: `No built-in demo rule for ${d1} + ${d2}, and the backend returned an error. Ask your doctor or pharmacist.`,
-                            source: "Demo fallback"
-                        });
-                    } else {
-                        showError(data.error || "Unknown API error.");
-                    }
-
-                } catch (error) {
-                    if (demoActive) {
-                        showDemoResult(d1, d2, {
-                            interaction_level: "Demo Comparison (Custom Pair)",
-                            summary: `No built-in demo rule for ${d1} + ${d2}, and the live backend is currently unreachable or waking up. Always verify custom pairs with a doctor or pharmacist.`,
-                            source: "Demo fallback"
-                        });
-                    } else {
-                        console.error(error);
-                        showError("API request failed.");
-                    }
-                }
-            }
-        } finally {
-            checkBtn.disabled = false;
-            checkBtn.textContent = originalText;
-        }
-    });
-}
-
-function showResult(d) {
-    const card = document.createElement("div");
-    card.className = "interaction-card";
-
-    card.append(
-        resultText("h3", `${d.drug1} + ${d.drug2}`),
-        resultText("p", `Risk: ${d.interaction_level}`),
-        resultText("p", `Similarity: ${d.similarity.toFixed(3)}`),
-        resultText("p", `BioBERT: ${d.bio_bert_message}`),
-        resultText("p", `FLAN Explanation: ${d.flan_explanation}`)
-    );
-
-    resultsList.appendChild(card);
-}
-
-function showError(message) {
-    const card = document.createElement("div");
-    card.className = "interaction-card";
-    card.style.border = "2px solid red";
-
-    card.append(resultText("p", `Error: ${message}`));
-
-    resultsList.appendChild(card);
 }
 
 /* ------------ CLEAR ------------ */

@@ -27,4 +27,4 @@ Only drug names are sent to openFDA as search terms. Profile and allergy
 information stays in the browser. Each upstream request has a five-second
 deadline and one retry. The backend caches lookups for 24 hours per process and
 permits 10 checks per minute per client IP. An optional `OPENFDA_API_KEY` can
-be set as a Hugging Face Space secret. openFDA also applies its own quotas.
+be set as a Render environment variable. openFDA also applies its own quotas.
