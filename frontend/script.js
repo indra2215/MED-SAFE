@@ -374,6 +374,7 @@ function renderLabelResults(data, names) {
 
     for (const pair of data.pairs) {
         const card = resultText("div", "", "interaction-card");
+        card.dataset.verdict = pair.verdict;
         card.append(resultText("h3", `${pair.drugA} + ${pair.drugB}`));
         if (pair.verdictText) card.append(verdictBanner(pair));
         if (pair.status === "label_mention") {

@@ -62,12 +62,16 @@
             border-radius: var(--radius-md);
             font-size: 1.125rem;
             font-weight: 700;
+            background: var(--verdict-background);
+            color: var(--verdict-color);
         }
 
-        .label-verdict[data-verdict="do_not_combine"] { background: #fee2e2; color: #991b1b; }
-        .label-verdict[data-verdict="ask_doctor"] { background: #ffedd5; color: #9a3412; }
-        .label-verdict[data-verdict="none_found"] { background: #dcfce7; color: #14532d; }
-        .label-verdict[data-verdict="cannot_check"] { background: #e2e8f0; color: #334155; }
+        #resultsList [data-verdict="do_not_combine"] { --verdict-background: #fee2e2; --verdict-color: #991b1b; }
+        #resultsList [data-verdict="ask_doctor"] { --verdict-background: #ffedd5; --verdict-color: #9a3412; }
+        #resultsList [data-verdict="none_found"] { --verdict-background: #dcfce7; --verdict-color: #14532d; }
+        #resultsList [data-verdict="cannot_check"] { --verdict-background: #e2e8f0; --verdict-color: #334155; }
+
+        .interaction-card[data-verdict] { border-left-color: var(--verdict-color); }
 
         .label-mentions { align-items: center; }
 

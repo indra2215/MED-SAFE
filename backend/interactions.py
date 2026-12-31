@@ -4,6 +4,7 @@ import re
 import time
 import unicodedata
 from collections import OrderedDict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from itertools import combinations
@@ -48,6 +49,12 @@ CONTRAINDICATED = re.compile(r"\bcontraindicated\b", re.IGNORECASE)
 CONTRAINDICATION_NEGATION = re.compile(r"\b(?:not|no\s+longer)\s+\Z", re.IGNORECASE)
 COMBINATION = re.compile(r"\s+and\s+|[,+;/]")
 SEARCH_SPECIAL = re.compile(r'([+\-=&|><!(){}\[\]^"~*?:\\/\s])')
+CLASS_FIELDS = ("pharm_class_epc", "pharm_class_moa", "pharm_class_cs")
+CLASS_TAG = re.compile(r"\s*\[(?:EPC|MoA|CS|Chemical/Ingredient)\]$", re.IGNORECASE)
+PARENTHETICAL_INITIALISM = re.compile(r"\(([A-Z][A-Z0-9]{2,7}s?)\)")
+GENERIC_CLASS_TAIL = re.compile(r"\s+(?:agents?|drugs?|medications?)$")
+JOINED_PREFIX = re.compile(r"\b(non|anti)([a-z]{4,})\b")
+SEPARATED_PREFIX = re.compile(r"\b(non|anti) (?=[a-z]{4,}\b)")
 
 
 def clean_drug_name(name: str) -> str:
@@ -82,6 +89,13 @@ class Lookup:
     labels: tuple[Label, ...]
     fetched_at: datetime
     expires_at: float
+
+
+@dataclass(frozen=True)
+class MentionPatterns:
+    names: re.Pattern[str]
+    classes: re.Pattern[str] | None
+    class_names: dict[str, str]
 
 
 class OpenFDAUnavailable(Exception):
@@ -135,7 +149,7 @@ def parse_label(record: dict, name: str) -> Label | None:
     return Label(
         generic_names,
         brand_names,
-        strings(metadata.get("pharm_class_epc")),
+        tuple(dict.fromkeys(value for field in CLASS_FIELDS for value in strings(metadata.get(field)))),
         strings(record.get("drug_interactions")),
         record.get("set_id"),
     )
@@ -226,20 +240,57 @@ async def lookup(client: httpx.AsyncClient, name: str) -> Lookup:
     return result
 
 
-def mention_pattern(name: str, labels: tuple[Label, ...]) -> re.Pattern:
-    terms = {re.escape(normalized(name))}
-    for label in labels:
-        terms.update(re.escape(normalized(value)) for value in label.generic_names + label.brand_names)
-        for value in label.classes:
-            class_name = normalized(re.sub(r"\s*\[EPC\]$", "", value, flags=re.IGNORECASE))
-            if class_name:
-                term = re.escape(class_name)
-                terms.add(term if class_name.endswith("s") else f"{term}s?")
-    alternatives = "|".join(sorted(terms, key=lambda term: (-len(term), term)))
+def compile_mentions(terms: Iterable[str]) -> re.Pattern[str]:
+    alternatives = "|".join(re.escape(term) for term in sorted(terms, key=lambda term: (-len(term), term)))
     return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
 
 
-def find_excerpts(name: str, labels: tuple[Label, ...], mentions: re.Pattern) -> list[MatchedExcerpt]:
+def class_aliases(class_name: str) -> set[str]:
+    # Derive forms from the returned class text. There is no drug-to-class lookup table.
+    base = PARENTHETICAL_INITIALISM.sub("", class_name).strip()
+    phrases = [base]
+    if base.count(",") == 1:
+        head, modifier = base.split(",")
+        phrases.append(f"{modifier.strip()} {head.strip()}")
+
+    aliases = {normalized(class_name)}
+    aliases.update(value.lower() for value in PARENTHETICAL_INITIALISM.findall(class_name))
+    for phrase in phrases:
+        term = normalized(phrase)
+        if not term:
+            continue
+        for form in (term, GENERIC_CLASS_TAIL.sub("", term)):
+            aliases.update((form, JOINED_PREFIX.sub(r"\1 \2", form), SEPARATED_PREFIX.sub(r"\1", form)))
+        words = JOINED_PREFIX.sub(r"\1 \2", term).split()
+        initials = [word[0] for word in words if word not in {"and", "of", "the"}]
+        if 3 <= len(initials) <= 8 and all(word.isalpha() for word in words):
+            aliases.add("".join(initials))
+
+    aliases.discard("")
+    inflections = set()
+    for alias in aliases:
+        if alias.endswith("s"):
+            if len(alias) > 3 and not alias.endswith(("ss", "is", "us")):
+                inflections.add(alias[:-1])
+        else:
+            inflections.add(f"{alias}s")
+    return aliases | inflections
+
+
+def mention_patterns(name: str, labels: tuple[Label, ...]) -> MentionPatterns:
+    names = {normalized(name)}
+    classes = {}
+    for label in labels:
+        names.update(normalized(value) for value in label.generic_names + label.brand_names)
+        for value in label.classes:
+            class_name = CLASS_TAG.sub("", value).strip()
+            for alias in class_aliases(class_name):
+                classes.setdefault(alias, class_name)
+    names.discard("")
+    return MentionPatterns(compile_mentions(names), compile_mentions(classes) if classes else None, classes)
+
+
+def find_excerpts(name: str, labels: tuple[Label, ...], mentions: MentionPatterns) -> list[MatchedExcerpt]:
     excerpts = []
     seen = set()
     for label in labels:
@@ -249,13 +300,19 @@ def find_excerpts(name: str, labels: tuple[Label, ...], mentions: re.Pattern) ->
             for index, (start, end) in enumerate(spans):
                 fragment = section[start:end]
                 text = fragment.strip()
-                match = mentions.search(normalized(text)) if text not in seen else None
+                if text in seen:
+                    continue
+                comparison = normalized(text)
+                name_match = mentions.names.search(comparison)
+                class_match = mentions.classes.search(comparison) if not name_match and mentions.classes else None
+                match = name_match or class_match
                 if match:
                     seen.add(text)
                     excerpts.append(MatchedExcerpt(
                         text, label_drug, label.set_id, section,
                         spans[max(0, index - 1)][0], spans[min(len(spans) - 1, index + 1)][1],
                         start + len(fragment) - len(fragment.lstrip()), match.start(), match.end(),
+                        mentions.class_names[class_match[0]] if class_match else None,
                     ))
     return excerpts
 
@@ -313,7 +370,7 @@ async def check_labels(
             raise result
         fetch_times.append(result.fetched_at)
         if result.labels:
-            known[name] = (result.labels, mention_pattern(name, result.labels))
+            known[name] = (result.labels, mention_patterns(name, result.labels))
         else:
             unknown.append({"status": "drug_not_found", "name": name})
 

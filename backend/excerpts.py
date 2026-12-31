@@ -35,6 +35,7 @@ class MatchedExcerpt:
     sentence_start: int
     match_start: int
     match_end: int
+    matched_class: str | None
 
 
 def normalized(text: str) -> str:
@@ -95,7 +96,7 @@ def format_excerpt(excerpt: MatchedExcerpt) -> dict:
         room = max(0, EXCERPT_LIMIT - (match_end - match_start))
         window_start = max(start, min(match_start - room // 2, end - EXCERPT_LIMIT))
         window_end = window_start + EXCERPT_LIMIT
-    return {
+    result = {
         "text": excerpt.section[window_start:window_end],
         "matchStart": match_start - window_start,
         "matchEnd": min(match_end, window_end) - window_start,
@@ -105,7 +106,11 @@ def format_excerpt(excerpt: MatchedExcerpt) -> dict:
         "labelDrug": excerpt.label_drug,
         "labelSetId": excerpt.label_set_id,
         "labelTextId": hashlib.sha256(excerpt.section.encode()).hexdigest(),
+        "matchType": "class" if excerpt.matched_class else "name",
     }
+    if excerpt.matched_class:
+        result["matchedClass"] = excerpt.matched_class
+    return result
 
 
 def excerpt_signature(text: str) -> tuple[str, ...]:

@@ -11,12 +11,14 @@ from fastapi.testclient import TestClient
 from backend import interactions
 
 
-def label(generic, *, brand="", classes=(), text=""):
+def label(generic, *, brand="", classes=(), mechanisms=(), structures=(), text=""):
     return {
         "openfda": {
             "generic_name": [generic],
             "brand_name": [brand] if brand else [],
             "pharm_class_epc": list(classes),
+            "pharm_class_moa": list(mechanisms),
+            "pharm_class_cs": list(structures),
             "substance_name": [generic],
         },
         "drug_interactions": [text] if text else [],
@@ -76,6 +78,7 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual(result["verdictText"], "Do not combine. Ask your doctor or pharmacist.")
         self.assertEqual(result["labelDrug"], ["Fixture Brand"])
         excerpt, = result["excerpts"]
+        self.assertEqual(excerpt["matchType"], "name")
         self.assertEqual(excerpt["labelDrug"], "Fixture Brand")
         self.assertEqual(excerpt["labelSetId"], "test-testalpha")
         self.assertEqual(excerpt["text"], f"Fixture heading. {text} Unrelated text.")
@@ -120,6 +123,70 @@ class LabelCheckTests(unittest.TestCase):
             "The fixture mentions, e.g. Sample-Class Drugs.",
             "Brand Alpha also appears here.",
         ])
+        self.assertEqual(pair["excerpts"][0]["matchType"], "class")
+        self.assertEqual(pair["excerpts"][0]["matchedClass"], "Sample-Class Drug")
+        self.assertEqual(pair["excerpts"][1]["matchType"], "name")
+
+    def test_class_only_matches_use_the_returned_metadata(self):
+        cases = (
+            ("NSAIDs", "Nonsteroidal Anti-inflammatory Drug", "classes", "[EPC]"),
+            ("oral hypoglycemic", "Oral Hypoglycemic Agent", "mechanisms", "[MoA]"),
+            ("ANTIDIABETIC", "Antidiabetic Agents", "classes", "[EPC]"),
+            ("anticoagulants", "Anticoagulant", "classes", "[EPC]"),
+            ("biguanide", "Biguanides", "structures", "[Chemical/Ingredient]"),
+        )
+        for term, class_name, field, tag in cases:
+            with self.subTest(term=term):
+                interactions.cache.clear()
+                self.labels = {
+                    "testalpha": [label("TestAlpha", text=f"Monitor with {term} in the fixture.")],
+                    "testbeta": [label("TestBeta", **{field: (f"{class_name} {tag}",)})],
+                }
+                pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+                self.assertEqual(pair["verdict"], "ask_doctor")
+                self.assertFalse(pair["flagged_contraindicated"])
+                excerpt, = pair["excerpts"]
+                self.assertEqual(excerpt["matchType"], "class")
+                self.assertEqual(excerpt["matchedClass"], class_name)
+                self.assertEqual(excerpt["text"][excerpt["matchStart"]:excerpt["matchEnd"]], term)
+
+    def test_no_class_metadata_does_not_guess_from_the_drug_name(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha", text="Review concurrent use with antidiabetic agents.")],
+            "testbeta": [label("TestBeta")],
+        }
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        self.assertEqual(pair["verdict"], "none_found")
+        self.assertEqual(pair["excerpts"], [])
+
+    def test_name_match_takes_precedence_when_a_class_also_occurs(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha", text="Monitor anticoagulants such as TestBeta.")],
+            "testbeta": [label("TestBeta", classes=("Anticoagulant [EPC]",))],
+        }
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        excerpt, = pair["excerpts"]
+        self.assertEqual(pair["verdict"], "ask_doctor")
+        self.assertEqual(excerpt["matchType"], "name")
+        self.assertEqual(excerpt["text"][excerpt["matchStart"]:excerpt["matchEnd"]], "TestBeta")
+
+    def test_class_match_escalates_only_for_an_unnegated_contraindication_in_its_sentence(self):
+        cases = (
+            ("NSAIDs are contraindicated in this fixture.", "do_not_combine", True),
+            ("NSAIDs are not contraindicated in this fixture.", "ask_doctor", False),
+            ("An unrelated product is contraindicated. Monitor NSAIDs.", "ask_doctor", False),
+        )
+        for text, verdict, flagged in cases:
+            with self.subTest(text=text):
+                interactions.cache.clear()
+                self.labels = {
+                    "testalpha": [label("TestAlpha", text=text)],
+                    "testbeta": [label("TestBeta", classes=("Nonsteroidal Anti-inflammatory Drug [EPC]",))],
+                }
+                pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+                self.assertEqual(pair["verdict"], verdict)
+                self.assertEqual(pair["flagged_contraindicated"], flagged)
+                self.assertEqual(pair["excerpts"][0]["matchType"], "class")
 
     def test_negated_contraindications_keep_the_mention_without_the_flag(self):
         self.labels = {
