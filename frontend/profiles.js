@@ -5,11 +5,13 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  getDocsFromServer,
   getFirestore,
   orderBy,
   query,
   serverTimestamp,
   updateDoc,
+  writeBatch,
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { app, auth } from "./script.js";
 import {
@@ -18,6 +20,7 @@ import {
   getActiveProfile,
   getDemoProfiles,
   isDemoSession,
+  MEDICATION_IDS,
   renderActiveProfileIndicator,
   saveDemoProfiles,
   setActiveProfile,
@@ -46,7 +49,7 @@ const AVATAR_COLORS = [
 ];
 // Firestore Web client SDK cannot list arbitrary subcollections dynamically;
 // clean up known subcollections if they already exist before deleting the profile.
-const KNOWN_PROFILE_SUBCOLLECTIONS = ["medications", "interactions", "logs", "history"];
+const KNOWN_PROFILE_SUBCOLLECTIONS = ["interactions", "logs", "history"];
 
 let currentUser = null;
 let isDemoMode = false;
@@ -298,6 +301,7 @@ function openDeleteModal(profile) {
 }
 
 function closeDeleteModal() {
+  if (confirmDeleteBtn.disabled) return;
   deleteModal.classList.add("hidden");
   deletingProfile = null;
   if (lastFocusedElement instanceof HTMLElement) {
@@ -306,6 +310,7 @@ function closeDeleteModal() {
 }
 
 function renderProfiles() {
+  const activeId = isDemoMode ? null : getActiveProfile()?.id;
   countBadgeEl.textContent = `${profiles.length} / ${MAX_PROFILES} profiles`;
   if (topAddBtn) {
     topAddBtn.disabled = profiles.length >= MAX_PROFILES;
@@ -351,6 +356,14 @@ function renderProfiles() {
 
     selectBtn.append(avatar, nameEl, relEl);
     card.appendChild(selectBtn);
+
+    if (!manageMode && profile.id === activeId) {
+      const medicines = document.createElement("a");
+      medicines.href = "/medications.html";
+      medicines.className = "btn btn-outline btn-sm profile-medicines-link";
+      medicines.textContent = "Manage medicines";
+      card.appendChild(medicines);
+    }
 
     if (manageMode) {
       const actions = document.createElement("div");
@@ -636,28 +649,32 @@ confirmDeleteBtn.addEventListener("click", async () => {
   confirmDeleteBtn.disabled = true;
   confirmDeleteBtn.textContent = "Deleting...";
   deleteProfileError.classList.add("hidden");
+  const profileId = deletingProfile.id;
 
   try {
     if (isDemoMode) {
-      const remaining = getDemoProfiles().filter((p) => p.id !== deletingProfile.id);
+      const remaining = getDemoProfiles().filter((p) => p.id !== profileId);
       saveDemoProfiles(remaining);
     } else {
-      await deleteKnownSubcollections(currentUser.uid, deletingProfile.id);
-      const profileRef = doc(
-        db,
-        "users",
-        currentUser.uid,
-        "profiles",
-        deletingProfile.id
-      );
-      await deleteDoc(profileRef);
+      const { uid } = currentUser;
+      const profileRef = doc(db, "users", uid, "profiles", profileId);
+      await deleteKnownSubcollections(uid, profileId);
+      const medications = collection(profileRef, "medications");
+      const existing = await getDocsFromServer(medications);
+      const batch = writeBatch(db);
+      // Delete every creatable slot, including any filled since the query.
+      const medicationIds = new Set([...MEDICATION_IDS, ...existing.docs.map((entry) => entry.id)]);
+      for (const id of medicationIds) batch.delete(doc(medications, id));
+      batch.delete(profileRef);
+      await batch.commit();
     }
 
     const active = getActiveProfile();
-    if (active && active.id === deletingProfile.id) {
+    if (active && active.id === profileId) {
       clearActiveProfile();
     }
 
+    confirmDeleteBtn.disabled = false;
     closeDeleteModal();
     await loadProfiles(currentUser ? currentUser.uid : null);
   } catch (err) {

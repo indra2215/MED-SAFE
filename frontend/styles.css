@@ -1911,3 +1911,152 @@ nav.scrolled {
     flex: 0 0 auto;
     white-space: nowrap;
 }
+
+.profile-medicines-link {
+    margin-top: 12px;
+}
+
+.medications-page nav {
+    position: sticky;
+}
+
+.medications-page .nav-actions,
+.medications-page .active-profile-indicator {
+    flex-wrap: wrap;
+}
+
+.medications-page .active-profile-indicator[hidden] {
+    display: none;
+}
+
+.medications-page .profiles-main {
+    padding-top: 36px;
+}
+
+.medications-page .btn-primary {
+    background: var(--primary-dark);
+}
+
+.medications-page .btn:disabled {
+    cursor: default;
+    opacity: 0.65;
+    transform: none;
+}
+
+.medications-page .profiles-container,
+.medication-dialog {
+    overflow-wrap: anywhere;
+}
+
+.medication-status {
+    color: #334155;
+    margin-bottom: 12px;
+}
+
+.medication-status:empty,
+.medication-warning:empty {
+    margin: 0;
+}
+
+.medication-cards {
+    display: grid;
+    gap: 12px;
+    list-style: none;
+    margin: 12px 0 0;
+}
+
+.medication-card,
+.medication-past {
+    padding: 16px;
+    border: 1px solid #cbd5e1;
+    border-radius: var(--radius-md);
+    background-color: #fff;
+}
+
+.medication-past {
+    margin-top: 20px;
+}
+
+.medication-past summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.medication-past summary:focus-visible {
+    outline: 3px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.medication-details {
+    display: grid;
+    grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+    gap: 4px 12px;
+    margin-top: 8px;
+}
+
+.medication-details dt {
+    color: #334155;
+    font-weight: 600;
+}
+
+.medication-details dd {
+    white-space: pre-wrap;
+}
+
+.medication-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.medication-actions .btn {
+    width: auto;
+}
+
+.medication-dialog {
+    width: min(640px, calc(100% - 24px));
+    max-height: 90vh;
+    margin: auto;
+    border: 0;
+    color: var(--text);
+}
+
+.medication-dialog::backdrop {
+    background: rgba(15, 23, 42, 0.6);
+}
+
+.medication-dialog .form-group input,
+.medication-dialog .form-group textarea,
+.medication-dialog .form-group select,
+.medications-page input[type="search"] {
+    min-width: 0;
+    border-color: #64748b;
+}
+
+.medication-dialog .form-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.medication-active {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    cursor: pointer;
+}
+
+.medication-warning {
+    color: #78350f;
+    margin-top: 6px;
+}
+
+@media (max-width: 520px) {
+    .medications-page .nav-container {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .medication-dialog .form-row {
+        grid-template-columns: 1fr;
+    }
+}
