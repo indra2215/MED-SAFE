@@ -36,6 +36,36 @@ service cloud.firestore {
           || (data.notes is string && data.notes.size() <= 500));
     }
 
+    function isValidMedication(data) {
+      return data.keys().hasOnly([
+          'name', 'strength', 'form', 'dose', 'frequency', 'startDate',
+          'endDate', 'prescribedBy', 'purpose', 'notes', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && data.name.matches('.*[^[:space:]].*')
+        && data.get('strength', '') is string
+        && data.get('form', '') in [
+          '', 'Tablet', 'Capsule', 'Syrup', 'Injection', 'Cream', 'Drops', 'Inhaler', 'Other'
+        ]
+        && data.get('dose', '') is string
+        && data.get('frequency', '') in [
+          '', 'Once daily', 'Twice daily', 'Three times daily', 'Every 8 hours',
+          'As needed', 'Weekly', 'Other'
+        ]
+        && data.get('prescribedBy', '') is string
+        && data.get('purpose', '') is string
+        && data.get('notes', '') is string
+        && data.get('notes', '').size() <= 300
+        && data.startDate is timestamp
+        && (data.get('endDate', null) == null
+          || (data.endDate is timestamp && data.endDate >= data.startDate))
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
     match /users/{uid} {
       allow read, write: if isSignedInUser(uid);
 
@@ -43,8 +73,25 @@ service cloud.firestore {
         allow read, delete: if isSignedInUser(uid);
         allow create, update: if isSignedInUser(uid) && isValidProfile(request.resource.data);
 
-        match /{subcollection=**} {
-          allow read, write: if isSignedInUser(uid);
+        match /medications/{medId} {
+          allow read, delete: if isSignedInUser(uid);
+
+          function canSaveMedication() {
+            return isSignedInUser(uid)
+              && existsAfter(/databases/$(database)/documents/users/$(uid)/profiles/$(profileId))
+              && isValidMedication(request.resource.data);
+          }
+
+          // Each new medication occupies one of 50 slots.
+          allow create: if canSaveMedication()
+            && medId.matches('slot-(0[1-9]|[1-4][0-9]|50)')
+            && request.resource.data.createdAt == request.time;
+          allow update: if canSaveMedication()
+            && request.resource.data.createdAt == resource.data.get('createdAt', request.time);
+        }
+
+        match /{subcollection}/{subdocument=**} {
+          allow read, write: if isSignedInUser(uid) && subcollection != 'medications';
         }
       }
 

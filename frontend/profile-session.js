@@ -3,6 +3,11 @@ const DEMO_SESSION_KEY = "medsafe_demo_session";
 const DEMO_PROFILES_KEY = "medsafe_demo_profiles";
 const DEMO_MEDS_KEY = "medsafe_demo_meds";
 
+// Firestore rules reserve these document IDs for new medications.
+export const MEDICATION_IDS = Array.from({ length: 50 }, (_, index) =>
+  `slot-${String(index + 1).padStart(2, "0")}`
+);
+
 const DEFAULT_DEMO_MEDICATIONS = {
   "demo-aarav": [
     { name: "Cetirizine", dosage: "10mg", freq: "once daily" },
