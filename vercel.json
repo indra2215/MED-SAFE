@@ -1,0 +1,27 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "outputDirectory": "frontend",
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        }
+      ]
+    }
+  ],
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 10,
+      "excludeFiles": "{frontend/**,docs/**,tests/**,Dockerfile,render.yaml}"
+    }
+  },
+  "rewrites": [
+    { "source": "/api/health", "destination": "/api?__medsafe_route=health" },
+    { "source": "/api/drugs/search", "destination": "/api?__medsafe_route=search" },
+    { "source": "/api/interactions/check", "destination": "/api?__medsafe_route=check" }
+  ]
+}

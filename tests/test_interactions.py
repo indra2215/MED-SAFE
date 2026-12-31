@@ -200,6 +200,28 @@ class LabelCheckTests(unittest.TestCase):
         self.assertIsNone(response.json()["fetchedAt"])
         self.assertEqual(len(attempts), 4)
 
+    def test_six_lookups_start_in_parallel(self):
+        names = ["Fixture One", "Fixture Two", "Fixture Three", "Fixture Four", "Fixture Five", "Fixture Six"]
+        pending = []
+        ready = asyncio.Event()
+
+        async def respond(request):
+            name = request.url.params["search"].split('"')[1]
+            pending.append(name)
+            if len(pending) == len(names):
+                ready.set()
+            await ready.wait()
+            return httpx.Response(200, json={"results": [label(name)]})
+
+        with (
+            patch.object(interactions, "LOOKUP_TIMEOUT", 0.2),
+            patch.object(interactions, "openfda_client",
+                         lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond))),
+        ):
+            data = self.check(*names)
+        self.assertCountEqual(pending, names)
+        self.assertEqual(len(data["pairs"]), 15)
+
     def test_control_characters_are_stripped_and_cache_is_used(self):
         self.labels = {"testalpha": [label("TestAlpha")]}
         first = self.check("  Test\u0000Alpha ", "TestBeta")
@@ -208,7 +230,8 @@ class LabelCheckTests(unittest.TestCase):
         self.assertCountEqual(self.lookups, ["testalpha", "testbeta"])
 
     def test_invalid_inputs_and_rate_limit(self):
-        for names in (["Only one"], ["TestAlpha"] * 11, ["TestAlpha", "x" * 61], ["TestAlpha", "\u0001x"]):
+        for names in (["Only one"], [f"Fixture {i}" for i in range(7)], ["TestAlpha", "x" * 61],
+                      ["TestAlpha", "\u0001x"]):
             response = self.client.post("/interactions/check", json={"drugs": names})
             self.assertEqual(response.status_code, 422)
         with patch.object(interactions, "REQUESTS_PER_MINUTE", 1):
@@ -217,3 +240,22 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual(response.status_code, 429)
         self.assertIn("Retry-After", response.headers)
         self.assertCountEqual(self.lookups, ["testalpha", "testbeta"])
+
+
+class UpstreamBudgetTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retry_uses_only_the_remaining_time(self):
+        async def stall(_):
+            await asyncio.sleep(60)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(stall)) as client:
+            with (
+                patch.object(interactions, "LOOKUP_TIMEOUT", 0.05),
+                patch.object(interactions, "OPENFDA_BUDGET", 0.08),
+                patch.object(interactions.asyncio, "wait_for", wraps=asyncio.wait_for) as wait_for,
+                self.assertRaises(interactions.OpenFDAUnavailable),
+            ):
+                await interactions.fetch_label_records(client, "fixture")
+        timeouts = [call.kwargs["timeout"] for call in wait_for.call_args_list]
+        self.assertEqual(timeouts[0], 0.05)
+        if len(timeouts) == 2:
+            self.assertLess(timeouts[1], 0.031)

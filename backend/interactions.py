@@ -28,6 +28,7 @@ VERDICT_TEXT = {
 LABEL_LIMIT = 25
 SEARCH_LIMIT = 10
 LOOKUP_TIMEOUT = 5
+OPENFDA_BUDGET = 7.5
 CACHE_SECONDS = 24 * 60 * 60
 CACHE_SIZE = 512
 REQUESTS_PER_MINUTE = 10
@@ -50,7 +51,7 @@ def clean_drug_name(name: str) -> str:
 
 
 class CheckRequest(BaseModel):
-    drugs: list[str] = Field(min_length=2, max_length=10)
+    drugs: list[str] = Field(min_length=2, max_length=6)
 
     @field_validator("drugs")
     @classmethod
@@ -78,6 +79,7 @@ class OpenFDAUnavailable(Exception):
     pass
 
 
+# Each warm serverless instance has its own cache, which vanishes on recycle.
 cache: OrderedDict[str, Lookup] = OrderedDict()
 request_times: OrderedDict[str, deque[float]] = OrderedDict()
 
@@ -140,11 +142,17 @@ def openfda_client() -> httpx.AsyncClient:
 
 
 async def fetch_label_records(client: httpx.AsyncClient, search: str) -> list[dict]:
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + OPENFDA_BUDGET
+    last_error = None
     for _ in range(2):
+        remaining = deadline - clock()
+        if remaining <= 0:
+            break
         try:
             response = await asyncio.wait_for(
                 client.get(LABEL_URL, params={"search": search, "limit": LABEL_LIMIT}),
-                timeout=LOOKUP_TIMEOUT,
+                timeout=min(LOOKUP_TIMEOUT, remaining),
             )
             if response.status_code == 404 and response.json().get("error", {}).get("code") == "NOT_FOUND":
                 return []
@@ -257,8 +265,7 @@ async def check_labels(body: CheckRequest, request: Request, response: Response)
         raise HTTPException(422, "Add at least two different medication names.")
 
     async with openfda_client() as client:
-        # Resolve distinct drugs in parallel so the two upstream attempts fit
-        # within the browser's deadline even when the input has ten names.
+        # Parallel lookups share a response window rather than adding deadlines.
         results = await asyncio.gather(*(lookup(client, name) for name in names.values()), return_exceptions=True)
     known = {}
     unknown = []

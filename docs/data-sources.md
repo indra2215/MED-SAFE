@@ -24,7 +24,9 @@ section and brands outside the U.S. may have no matching label. openFDA advises
 against relying on its data to make medical decisions.
 
 Only drug names are sent to openFDA as search terms. Profile and allergy
-information stays in the browser. Each upstream request has a five-second
-deadline and one retry. The backend caches lookups for 24 hours per process and
-permits 10 checks per minute per client IP. An optional `OPENFDA_API_KEY` can
-be set as a Render environment variable. openFDA also applies its own quotas.
+information stays in the browser. Each upstream attempt has a five-second
+maximum. A retry can use the remaining time in the 7.5-second lookup budget.
+The backend caches lookups for up to 24 hours per warm serverless instance and
+permits 10 checks per minute per client IP per instance. An optional
+`OPENFDA_API_KEY` can be set as a Vercel environment variable. openFDA also
+applies its own quotas.

@@ -1,12 +1,15 @@
+import json
 import os
 import unittest
 from importlib import reload
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
 
 import main
+from api import index as vercel
 from backend import interactions
 
 
@@ -42,6 +45,32 @@ class DeploymentTests(unittest.TestCase):
                             self.assertEqual(response.status_code, 200 if allowed else 400)
                             self.assertEqual(response.headers.get("access-control-allow-origin"),
                                              origin if allowed else None)
+
+    def test_vercel_prefix_and_rewrite_destinations(self):
+        config = json.loads((Path(__file__).resolve().parents[1] / "vercel.json").read_text())
+        rewrites = {rule["source"]: rule["destination"] for rule in config["rewrites"]}
+
+        def respond(_):
+            return httpx.Response(200, json={"results": [
+                {"openfda": {"generic_name": ["Ibuprofen"], "brand_name": ["Fixture Brand"]}},
+            ]})
+
+        with (
+            patch.object(interactions, "openfda_client",
+                         lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond))),
+            TestClient(vercel.app) as client,
+        ):
+            for path in ("/api/health", rewrites["/api/health"]):
+                self.assertEqual(client.get(path).json(), {"status": "ok"})
+            for path in ("/api/drugs/search?q=ibu", rewrites["/api/drugs/search"] + "&q=ibu"):
+                self.assertEqual(client.get(path).json(), {"results": ["Ibuprofen"]})
+            for path in ("/api/interactions/check", rewrites["/api/interactions/check"]):
+                response = client.post(path, json={"drugs": ["Ibuprofen", "Fixture Brand"]})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["pairs"][0]["verdict"], "none_found")
+            self.assertEqual(client.get("/health").status_code, 404)
+            self.assertEqual(client.get("/api/index").status_code, 404)
+            self.assertEqual(client.get("/api/index?__medsafe_route=unknown").status_code, 404)
 
     def test_search_returns_distinct_label_names_matching_the_prefix(self):
         def respond(request):

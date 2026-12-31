@@ -131,6 +131,7 @@ const labelError = document.getElementById("labelCheckError");
 const labelRetry = document.getElementById("labelCheckRetry");
 const labelDisclaimer = document.getElementById("labelCheckDisclaimer");
 const allergyNotice = document.getElementById("labelAllergyNotice");
+const MAX_CHECK_DRUGS = 6;
 let pendingLabelCheck = null;
 let profileAllergies = [];
 let allergyLookupFailed = false;
@@ -199,8 +200,8 @@ if (medList && demoActive && activeProfile) {
                     (m) => m.name.toLowerCase() === name.toLowerCase()
                 );
                 if (!exists && name) {
-                    if (meds.length >= 10) {
-                        alert("Add up to 10 medications per check.");
+                    if (meds.length >= MAX_CHECK_DRUGS) {
+                        alert(`Add up to ${MAX_CHECK_DRUGS} medications per check.`);
                         return;
                     }
                     meds.push({ name, dosage, freq });
@@ -227,8 +228,8 @@ if (addBtn) {
             return;
         }
 
-        if (meds.length >= 10) {
-            alert("Add up to 10 medications per check.");
+        if (meds.length >= MAX_CHECK_DRUGS) {
+            alert(`Add up to ${MAX_CHECK_DRUGS} medications per check.`);
             return;
         }
 
@@ -323,19 +324,19 @@ async function checkLabelInteractions() {
         alert("Add at least two different medications.");
         return;
     }
-    resetLabelResults();
-    resultsBox.classList.remove("hidden");
-    if (!/^https?:\/\//i.test(BACKEND_URL)) {
-        setLabelMessage(labelError, "The medication checker backend URL is not configured.");
+    if (names.length > MAX_CHECK_DRUGS) {
+        alert(`Add up to ${MAX_CHECK_DRUGS} medications per check.`);
         return;
     }
+    resetLabelResults();
+    resultsBox.classList.remove("hidden");
     const controller = new AbortController();
     pendingLabelCheck = controller;
     labelCheckBtn.disabled = true;
     setLabelMessage(labelStatus, "Checking FDA drug labels...");
-    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    const timeout = window.setTimeout(() => controller.abort(), 10000);
     try {
-        const response = await fetch(`${BACKEND_URL.replace(/\/+$/, "")}/interactions/check`, {
+        const response = await fetch(`${BACKEND_URL}/interactions/check`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ drugs: names }),
