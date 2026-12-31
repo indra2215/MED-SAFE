@@ -19,6 +19,8 @@ import {
 
 const db = getFirestore(app);
 const limit = MEDICATION_IDS.length;
+const loadTimeoutMs = 10_000;
+const loadErrorMessage = "We couldn't load your medicines. Check your internet connection and try again.";
 const limitMessage = `This profile already has the maximum of ${limit} medications.`;
 const duplicateMessage = "This medicine is already on the list.";
 const changedMessage = "This medication changed in another tab. Review the list and try again.";
@@ -49,14 +51,18 @@ const loading = byId("medicationLoading");
 const lists = byId("medicationLists");
 const pageError = byId("medicationError");
 const indicator = byId("activeProfileIndicator");
+const retryButton = document.createElement("button");
+retryButton.type = "button";
+retryButton.className = "btn btn-outline btn-sm hidden";
+retryButton.textContent = "Try again";
+pageError.after(retryButton);
 
 let medicationCollection;
 let medications = [];
 let editing;
 let editorTrigger;
 let busy = false;
-let stopProfile;
-let stopMedications;
+let cancelMedicationLoad;
 
 function setMessage(element, message) {
   element.textContent = message;
@@ -321,19 +327,9 @@ search.addEventListener("input", () => {
   if (search.value.trim() && !past.classList.contains("hidden")) past.open = true;
 });
 
-function showLoadError() {
-  medicationCollection = null;
-  loading.classList.add("hidden");
-  lists.classList.add("hidden");
-  addButton.disabled = true;
-  if (dialog.open) dialog.close();
-  setMessage(pageError, "Could not load medications. Check your connection and refresh to try again.");
-}
-
-onAuthStateChanged(auth, (user) => {
-  stopProfile?.();
-  stopMedications?.();
-  stopMedications = null;
+function loadMedications(user) {
+  cancelMedicationLoad?.();
+  cancelMedicationLoad = null;
   medicationCollection = null;
   medications = [];
   indicator.hidden = true;
@@ -342,6 +338,7 @@ onAuthStateChanged(auth, (user) => {
   addButton.disabled = true;
   status.textContent = "";
   setMessage(pageError, "");
+  retryButton.classList.add("hidden");
   if (dialog.open) dialog.close();
 
   if (!user || isDemoSession()) {
@@ -355,10 +352,34 @@ onAuthStateChanged(auth, (user) => {
   }
 
   const profile = doc(db, "users", user.uid, "profiles", active.id);
+  let stopProfile;
+  let stopMedications;
+  const timeout = window.setTimeout(showLoadError, loadTimeoutMs);
+  function cancelLoad() {
+    window.clearTimeout(timeout);
+    stopProfile?.();
+    stopMedications?.();
+  }
+  cancelMedicationLoad = cancelLoad;
+
+  function showLoadError() {
+    if (cancelMedicationLoad !== cancelLoad) return;
+    cancelLoad();
+    cancelMedicationLoad = null;
+    medicationCollection = null;
+    loading.classList.add("hidden");
+    lists.classList.add("hidden");
+    addButton.disabled = true;
+    if (dialog.open) dialog.close();
+    setMessage(pageError, loadErrorMessage);
+    retryButton.classList.remove("hidden");
+  }
+
   stopProfile = onSnapshot(profile, { includeMetadataChanges: true }, (snapshot) => {
     if (snapshot.metadata.fromCache) return;
     if (!snapshot.exists()) {
-      stopMedications?.();
+      cancelLoad();
+      cancelMedicationLoad = null;
       medicationCollection = null;
       lists.classList.add("hidden");
       if (dialog.open) dialog.close();
@@ -374,14 +395,15 @@ onAuthStateChanged(auth, (user) => {
     medicationCollection = collection(profile, "medications");
     stopMedications = onSnapshot(medicationCollection, { includeMetadataChanges: true }, (result) => {
       if (result.metadata.fromCache) return;
+      window.clearTimeout(timeout);
       medications = result.docs.map((entry) => ({ ...entry.data(), id: entry.id }));
       loading.classList.add("hidden");
       lists.classList.remove("hidden");
       renderList();
       if (dialog.open) updateDuplicateWarning();
     }, showLoadError);
-  }, () => {
-    stopMedications?.();
-    showLoadError();
-  });
-});
+  }, showLoadError);
+}
+
+retryButton.addEventListener("click", () => loadMedications(auth.currentUser));
+onAuthStateChanged(auth, loadMedications);
