@@ -12,6 +12,16 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field, field_validator
 
+from .excerpts import (
+    EXCERPTS_PER_DIRECTION,
+    MatchedExcerpt,
+    excerpt_signature,
+    format_excerpt,
+    key_phrases,
+    normalized,
+    sentence_spans,
+)
+
 router = APIRouter()
 LABEL_URL = "https://api.fda.gov/drug/label.json"
 SOURCE = "FDA drug label (openFDA)"
@@ -34,7 +44,6 @@ CACHE_SIZE = 512
 REQUESTS_PER_MINUTE = 10
 MAX_TRACKED_IPS = 4096
 
-SENTENCE_BREAK = re.compile(r"(?<!\b[a-zA-Z]\.[a-zA-Z]\.)(?<=[.!?])\s+|\r?\n[ \t]*\r?\n")
 CONTRAINDICATED = re.compile(r"\bcontraindicated\b", re.IGNORECASE)
 CONTRAINDICATION_NEGATION = re.compile(r"\b(?:not|no\s+longer)\s+\Z", re.IGNORECASE)
 COMBINATION = re.compile(r"\s+and\s+|[,+;/]")
@@ -104,10 +113,6 @@ def strings(value: object) -> tuple[str, ...]:
     if isinstance(value, list):
         return tuple(item.strip() for item in value if isinstance(item, str) and item.strip())
     return ()
-
-
-def normalized(text: str) -> str:
-    return " ".join(re.sub(r"[-‐‑‒–—]", " ", text.casefold()).split())
 
 
 def parse_label(record: dict, name: str) -> Label | None:
@@ -234,17 +239,24 @@ def mention_pattern(name: str, labels: tuple[Label, ...]) -> re.Pattern:
     return re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)")
 
 
-def find_excerpts(name: str, labels: tuple[Label, ...], mentions: re.Pattern) -> list[dict]:
+def find_excerpts(name: str, labels: tuple[Label, ...], mentions: re.Pattern) -> list[MatchedExcerpt]:
     excerpts = []
     seen = set()
     for label in labels:
         label_drug = (label.brand_names or label.generic_names or (name,))[0]
         for section in label.interactions:
-            for fragment in SENTENCE_BREAK.split(section):
+            spans = sentence_spans(section)
+            for index, (start, end) in enumerate(spans):
+                fragment = section[start:end]
                 text = fragment.strip()
-                if text not in seen and mentions.search(normalized(text)):
+                match = mentions.search(normalized(text)) if text not in seen else None
+                if match:
                     seen.add(text)
-                    excerpts.append({"text": text, "labelDrug": label_drug, "labelSetId": label.set_id})
+                    excerpts.append(MatchedExcerpt(
+                        text, label_drug, label.set_id, section,
+                        spans[max(0, index - 1)][0], spans[min(len(spans) - 1, index + 1)][1],
+                        start + len(fragment) - len(fragment.lstrip()), match.start(), match.end(),
+                    ))
     return excerpts
 
 
@@ -255,8 +267,30 @@ def has_contraindication(text: str) -> bool:
     )
 
 
+def select_excerpts(*directions: list[MatchedExcerpt]) -> tuple[list[MatchedExcerpt], int]:
+    selected = []
+    unique = set()
+    displayed = set()
+    for direction in directions:
+        shown = 0
+        # Keep verdict-driving evidence visible when it would otherwise be capped.
+        for excerpt in sorted(direction, key=lambda candidate: not has_contraindication(candidate.text)):
+            signature = excerpt_signature(excerpt.text)
+            unique.add(signature)
+            if shown < EXCERPTS_PER_DIRECTION and signature not in displayed:
+                selected.append(excerpt)
+                displayed.add(signature)
+                shown += 1
+    return selected, len(unique - displayed)
+
+
 @router.post("/interactions/check")
-async def check_labels(body: CheckRequest, request: Request, response: Response) -> dict:
+async def check_labels(
+    body: CheckRequest,
+    request: Request,
+    response: Response,
+    full_label_id: str | None = Query(default=None, alias="fullLabelId", pattern=r"^[a-f0-9]{64}$"),
+) -> dict:
     enforce_rate_limit(request)
     names = {}
     for name in body.drugs:
@@ -286,6 +320,8 @@ async def check_labels(body: CheckRequest, request: Request, response: Response)
     pairs = []
     for name_a, name_b in combinations(names.values(), 2):
         excerpts = []
+        label_drugs = []
+        more_excerpts = 0
         flagged = False
         if name_a in unavailable or name_b in unavailable:
             status, verdict = "data_source_failed", "cannot_check"
@@ -294,11 +330,21 @@ async def check_labels(body: CheckRequest, request: Request, response: Response)
         else:
             labels_a, pattern_a = known[name_a]
             labels_b, pattern_b = known[name_b]
-            excerpts = find_excerpts(name_a, labels_a, pattern_b) + find_excerpts(name_b, labels_b, pattern_a)
-            flagged = any(has_contraindication(excerpt["text"]) for excerpt in excerpts)
-            if excerpts:
+            from_a = find_excerpts(name_a, labels_a, pattern_b)
+            from_b = find_excerpts(name_b, labels_b, pattern_a)
+            matches = from_a + from_b
+            # Verdicts use the original matching sentences, before any truncation or de-duplication.
+            flagged = any(has_contraindication(excerpt.text) for excerpt in matches)
+            if matches:
                 status = "label_mention"
                 verdict = "do_not_combine" if flagged else "ask_doctor"
+                label_drugs = list(dict.fromkeys(match.label_drug for match in matches))
+                selected, more_excerpts = select_excerpts(from_a, from_b)
+                for match in selected:
+                    excerpt = format_excerpt(match)
+                    if full_label_id == excerpt["labelTextId"]:
+                        return {"text": match.section}
+                    excerpts.append(excerpt)
             else:
                 status, verdict = "not_found_in_labels", "none_found"
         pair = {
@@ -307,7 +353,9 @@ async def check_labels(body: CheckRequest, request: Request, response: Response)
             "status": status,
             "excerpts": excerpts,
             "source": SOURCE,
-            "labelDrug": list(dict.fromkeys(excerpt["labelDrug"] for excerpt in excerpts)),
+            "labelDrug": label_drugs,
+            "moreExcerptsAvailable": more_excerpts,
+            "keyPhrases": key_phrases(excerpts),
             "flagged_contraindicated": flagged,
             "verdict": verdict,
             "verdictText": VERDICT_TEXT[verdict],
@@ -315,6 +363,10 @@ async def check_labels(body: CheckRequest, request: Request, response: Response)
         if status == "not_found_in_labels":
             pair["message"] = NO_MENTION
         pairs.append(pair)
+    if full_label_id:
+        if unavailable:
+            raise HTTPException(503, "FDA drug labels are temporarily unavailable. Try again later.")
+        raise HTTPException(404, "This label text is no longer available. Run the check again.")
     payload = {
         "pairs": pairs,
         "unknownDrugs": unknown,

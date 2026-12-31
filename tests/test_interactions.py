@@ -75,9 +75,11 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual(result["verdict"], "do_not_combine")
         self.assertEqual(result["verdictText"], "Do not combine. Ask your doctor or pharmacist.")
         self.assertEqual(result["labelDrug"], ["Fixture Brand"])
-        self.assertEqual(result["excerpts"], [
-            {"labelDrug": "Fixture Brand", "text": text, "labelSetId": "test-testalpha"}
-        ])
+        excerpt, = result["excerpts"]
+        self.assertEqual(excerpt["labelDrug"], "Fixture Brand")
+        self.assertEqual(excerpt["labelSetId"], "test-testalpha")
+        self.assertEqual(excerpt["text"], f"Fixture heading. {text} Unrelated text.")
+        self.assertEqual(excerpt["text"][excerpt["matchStart"]:excerpt["matchEnd"]], "TestBeta")
         self.assertIsNotNone(datetime.fromisoformat(data["fetchedAt"]).tzinfo)
 
     def test_no_mention_does_not_match_substrings_or_blank_sections(self):
@@ -132,7 +134,8 @@ class LabelCheckTests(unittest.TestCase):
         self.assertEqual(pair["status"], "label_mention")
         self.assertEqual(pair["verdict"], "ask_doctor")
         self.assertFalse(pair["flagged_contraindicated"])
-        self.assertEqual(len(pair["excerpts"]), 3)
+        self.assertEqual(len(pair["excerpts"]), 2)
+        self.assertEqual(pair["moreExcerptsAvailable"], 1)
 
     def test_negation_does_not_hide_a_second_occurrence_in_the_excerpt(self):
         self.labels = {
@@ -142,6 +145,77 @@ class LabelCheckTests(unittest.TestCase):
             "testbeta": [label("TestBeta")],
         }
         pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        self.assertTrue(pair["flagged_contraindicated"])
+        self.assertEqual(pair["verdict"], "do_not_combine")
+
+    def test_window_preserves_adjacent_sentences_and_marks_original_spelling(self):
+        context = "🔎 AVOID this fixture. Test‑Beta is not recommended. Monitor for LIFE-THREATENING reactions."
+        self.labels = {
+            "testalpha": [label("TestAlpha", text=f"Older sentence. {context} Later sentence.")],
+            "test beta": [label("Test Beta")],
+        }
+        pair = self.check("TestAlpha", "Test Beta")["pairs"][0]
+        excerpt, = pair["excerpts"]
+        self.assertEqual(excerpt["text"], context)
+        self.assertEqual(excerpt["text"][excerpt["matchStart"]:excerpt["matchEnd"]], "Test‑Beta")
+        self.assertFalse(excerpt["fromTable"])
+        self.assertEqual(pair["keyPhrases"], ["avoid", "not recommended", "monitor", "life-threatening"])
+
+    def test_table_window_is_bounded_and_full_section_is_available_on_demand(self):
+        items = [f"FixtureDrug{index}" for index in range(70)]
+        items.insert(35, "TestBeta")
+        table = ", ".join(items) + "."
+        section = f"Earlier sentence. {table} Later sentence."
+        self.labels = {
+            "testalpha": [label("TestAlpha", text=section)],
+            "testbeta": [label("TestBeta")],
+        }
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        excerpt, = pair["excerpts"]
+        self.assertTrue(excerpt["fromTable"])
+        self.assertTrue(excerpt["clippedStart"])
+        self.assertTrue(excerpt["clippedEnd"])
+        self.assertLessEqual(len(excerpt["text"]), 400)
+        self.assertIn(excerpt["text"], table)
+        self.assertEqual(excerpt["text"][excerpt["matchStart"]:excerpt["matchEnd"]], "TestBeta")
+        self.assertNotIn("fullText", excerpt)
+
+        response = self.client.post(
+            "/interactions/check", params={"fullLabelId": excerpt["labelTextId"]},
+            json={"drugs": ["TestAlpha", "TestBeta"]},
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"text": section})
+        self.assertCountEqual(self.lookups, ["testalpha", "testbeta"])
+
+    def test_duplicate_excerpts_across_labels_do_not_consume_the_direction_limits(self):
+        repeat = "TestBeta may affect fixture metabolism."
+        self.labels = {
+            "testalpha": [
+                label("TestAlpha", brand="First Alpha", text=repeat),
+                label("TestAlpha", brand="Second Alpha", text=repeat),
+                label("TestAlpha", brand="Third Alpha", text="TESTBETA may affect the fixture metabolism!"),
+                label("TestAlpha", brand="Fourth Alpha", text="Assess fixture changes after using TestBeta."),
+                label("TestAlpha", brand="Fifth Alpha", text="TestBeta warrants an additional review."),
+            ],
+            "testbeta": [label("TestBeta", text=(
+                "The fixture lists TestAlpha. TestAlpha appears in another result. "
+                "Review the reference information about TestAlpha."
+            ))],
+        }
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        self.assertEqual([excerpt["labelDrug"] for excerpt in pair["excerpts"]], [
+            "First Alpha", "Fourth Alpha", "TestBeta", "TestBeta",
+        ])
+        self.assertEqual(pair["moreExcerptsAvailable"], 2)
+
+    def test_clipping_preserves_the_verdict_from_the_full_matching_sentence(self):
+        section = f"TestBeta {'fixture ' * 80}is contraindicated in this fixture."
+        self.labels = {"testalpha": [label("TestAlpha", text=section)], "testbeta": [label("TestBeta")]}
+        pair = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        excerpt, = pair["excerpts"]
+        self.assertLessEqual(len(excerpt["text"]), 400)
+        self.assertNotIn("contraindicated", excerpt["text"])
         self.assertTrue(pair["flagged_contraindicated"])
         self.assertEqual(pair["verdict"], "do_not_combine")
 
