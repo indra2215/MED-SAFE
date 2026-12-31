@@ -36,7 +36,7 @@
     <section class="hero">
         <div class="container">
             <div class="hero-content">
-                <h1>Safe Medication Management Made Simple</h1>
+                <h1>Manage Family Medications in One Place</h1>
                 <p>Keep track of family medications and look up mentions of drug combinations in FDA label text.</p>
                 <div class="hero-actions">
                     <!-- NOW DIRECTLY GOES TO LOGIN PAGE -->
@@ -53,24 +53,27 @@
                 <div class="floating-card">
                     <div class="card-header">
                         <i class="fas fa-shield-alt"></i>
-                        <h3>Medication Safety Check</h3>
+                        <div>
+                            <h3>Example Medication List</h3>
+                            <p>Example only, not medical advice</p>
+                        </div>
                     </div>
                     <div class="medication-list">
                         <div class="med-item">
                             <span class="med-name">Lisinopril</span>
-                            <span class="med-status status-safe">Safe</span>
+                            <span class="med-status status-safe">Active</span>
                         </div>
                         <div class="med-item">
                             <span class="med-name">Metformin</span>
-                            <span class="med-status status-safe">Safe</span>
+                            <span class="med-status status-safe">Active</span>
                         </div>
                         <div class="med-item">
                             <span class="med-name">Atorvastatin</span>
-                            <span class="med-status status-warning">Check Needed</span>
+                            <span class="med-status status-warning">Active</span>
                         </div>
                         <div class="med-item">
                             <span class="med-name">Warfarin</span>
-                            <span class="med-status status-danger">Interaction</span>
+                            <span class="med-status status-danger">Past</span>
                         </div>
                     </div>
                     <div class="card-footer">
@@ -160,15 +163,15 @@
                         <i class="fas fa-comment-medical"></i>
                     </div>
                     <h3>Easy to Understand</h3>
-                    <p>We explain interactions in simple language with suggested alternatives.</p>
+                    <p>See the matching label excerpts and expand the original interaction text.</p>
                 </div>
                 
                 <div class="feature-card">
                     <div class="feature-icon icon-3">
                         <i class="fas fa-shield-alt"></i>
                     </div>
-                    <h3>Safety First</h3>
-                    <p>Identify dangerous drug interactions before they cause harm.</p>
+                    <h3>Separate Family Profiles</h3>
+                    <p>Keep each family member’s medication list and allergies in their own profile.</p>
                 </div>
             </div>
         </div>
@@ -178,8 +181,8 @@
     <section class="cta">
         <div class="container">
             <div class="cta-content">
-                <h2>Start Protecting Your Health Today</h2>
-                <p>Join thousands who trust MedSafe.</p>
+                <h2>Start Your Medication List</h2>
+                <p>Sign in to create a profile and keep your medication list in one place.</p>
                 <!-- SIGN UP REMOVED → LOGIN ONLY -->
                 <a href="login.html" class="btn btn-lg">
                     <i class="fas fa-user"></i> Login to Continue
@@ -188,9 +191,14 @@
         </div>
     </section>
 
-    <!-- Footer (unchanged) -->
-    <!-- FOOTER SAME AS YOUR ORIGINAL CODE -->
-    <!-- ... (keeping everything exactly same) ... -->
+    <footer class="footer">
+        <div class="footer-bottom">
+            <div class="container">
+                <p>MedSafe is in early beta. Information may be incomplete. Always consult a healthcare professional.</p>
+                <p>General information only. MedSafe is not a substitute for professional medical advice, diagnosis or treatment. In an emergency, call your local emergency number.</p>
+            </div>
+        </div>
+    </footer>
 
     <script type="module" src="script.js"></script>
 </body>
