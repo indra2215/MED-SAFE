@@ -4,6 +4,7 @@ import {
     getAuth,
     getRedirectResult,
     GoogleAuthProvider,
+    onAuthStateChanged,
     signInWithPopup,
     signInWithRedirect,
     signOut
@@ -13,6 +14,7 @@ import {
     clearDemoSession,
     getActiveProfile,
     getDemoMedications,
+    getDemoProfiles,
     isDemoSession,
     renderActiveProfileIndicator,
     saveDemoMedications,
@@ -35,6 +37,7 @@ provider.setCustomParameters({ prompt: "select_account" });
 
 /* ------------ BACKEND API (HF SPACE) ------------ */
 const API_URL = "https://indrasr-medsafe.hf.space/predict";
+const LABEL_API_URL = "https://indrasr-medsafe.hf.space/interactions/check";
 
 /* ------------ DEMO BUTTONS ------------ */
 const watchDemoBtn = document.getElementById("watchDemoBtn");
@@ -123,6 +126,17 @@ let meds = [];
 const medList = document.getElementById("medList");
 const demoActive = isDemoSession();
 const activeProfile = getActiveProfile();
+const resultsBox = document.getElementById("resultsSection");
+const resultsList = document.getElementById("resultsList");
+const labelCheckBtn = document.getElementById("checkLabelInteractionsBtn");
+const labelStatus = document.getElementById("labelCheckStatus");
+const labelError = document.getElementById("labelCheckError");
+const labelRetry = document.getElementById("labelCheckRetry");
+const labelDisclaimer = document.getElementById("labelCheckDisclaimer");
+const allergyNotice = document.getElementById("labelAllergyNotice");
+let pendingLabelCheck = null;
+let profileAllergies = [];
+let allergyLookupFailed = false;
 
 const DEMO_PAIR_RULES = {
     "aspirin|ibuprofen": {
@@ -222,7 +236,9 @@ function syncDemoMeds() {
 function renderList() {
     if (!medList) return;
 
-    medList.innerHTML = "";
+    medList.textContent = "";
+    resetLabelResults();
+    renderAllergyMatches();
 
     if (meds.length === 0) {
         const empty = document.createElement("p");
@@ -275,6 +291,10 @@ if (medList && demoActive && activeProfile) {
                     (m) => m.name.toLowerCase() === name.toLowerCase()
                 );
                 if (!exists && name) {
+                    if (meds.length >= 10) {
+                        alert("Add up to 10 medications per check.");
+                        return;
+                    }
                     meds.push({ name, dosage, freq });
                     syncDemoMeds();
                     renderList();
@@ -290,12 +310,17 @@ const addBtn = document.getElementById("addMedBtn");
 
 if (addBtn) {
     addBtn.addEventListener("click", () => {
-        const name = document.getElementById("medName").value.trim();
+        const name = cleanDrugName(document.getElementById("medName").value);
         const dosage = document.getElementById("medDosage").value.trim();
         const freq = document.getElementById("medFreq").value;
 
-        if (!name) {
-            alert("Enter medication name!");
+        if ([...name].length < 2 || [...name].length > 60) {
+            alert("Enter a medication name with 2 to 60 characters.");
+            return;
+        }
+
+        if (meds.length >= 10) {
+            alert("Add up to 10 medications per check.");
             return;
         }
 
@@ -309,10 +334,161 @@ if (addBtn) {
     });
 }
 
-/* ------------ API CALL / DEMO COMPARISON ------------ */
+/* ------------ FDA LABEL CHECKER ------------ */
+function cleanDrugName(name) {
+    return name.replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu, "").trim().replace(/\s+/g, " ");
+}
+
+function resultText(tag, text, className = "") {
+    const element = document.createElement(tag);
+    element.textContent = text;
+    element.className = className;
+    return element;
+}
+
+function setLabelMessage(element, message) {
+    element.textContent = message;
+    element.classList.toggle("hidden", !message);
+}
+
+function resetLabelResults() {
+    if (!labelCheckBtn) return;
+    pendingLabelCheck?.abort();
+    pendingLabelCheck = null;
+    labelCheckBtn.disabled = false;
+    resultsList.textContent = "";
+    resultsBox.classList.add("hidden");
+    labelRetry.classList.add("hidden");
+    labelDisclaimer.classList.add("hidden");
+    setLabelMessage(labelStatus, "");
+    setLabelMessage(labelError, "");
+}
+
+function renderLabelResults(data) {
+    for (const pair of data.pairs) {
+        const card = resultText("div", "", "interaction-card");
+        card.append(resultText("h3", `${pair.drugA} + ${pair.drugB}`));
+        if (pair.status === "label_mention") {
+            card.append(resultText("p", "Mention in label text"));
+            for (const excerpt of pair.excerpts) {
+                card.append(
+                    resultText("blockquote", `“${excerpt.text}”`),
+                    resultText("p", `${pair.source} · ${excerpt.labelDrug}`, "disclaimer")
+                );
+            }
+            if (pair.flagged_contraindicated) {
+                card.append(resultText("p", "An excerpt contains “contraindicated”. Read the excerpt in context."));
+            }
+        } else {
+            card.append(resultText("p", pair.message), resultText("p", pair.source, "disclaimer"));
+        }
+        resultsList.append(card);
+    }
+    for (const drug of data.unknownDrugs) {
+        const card = resultText("div", "", "interaction-card");
+        card.append(
+            resultText("h3", drug.name),
+            resultText("p", "No matching FDA drug label was found for this name.")
+        );
+        resultsList.append(card);
+    }
+    labelDisclaimer.classList.remove("hidden");
+}
+
+async function checkLabelInteractions() {
+    if (pendingLabelCheck) return;
+    const names = meds.map(({ name }) => cleanDrugName(name));
+    const distinct = new Set(names.map((name) => name.toLowerCase().replace(/[-‐‑‒–—]/g, " ").replace(/\s+/g, " ").trim()));
+    if (distinct.size < 2) {
+        alert("Add at least two different medications.");
+        return;
+    }
+    resetLabelResults();
+    const controller = new AbortController();
+    pendingLabelCheck = controller;
+    labelCheckBtn.disabled = true;
+    resultsBox.classList.remove("hidden");
+    setLabelMessage(labelStatus, "Checking FDA drug labels...");
+    const timeout = window.setTimeout(() => controller.abort(), 15000);
+    try {
+        const response = await fetch(LABEL_API_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ drugs: names }),
+            signal: controller.signal
+        });
+        const data = await response.json();
+        if (pendingLabelCheck !== controller) return;
+        if (!response.ok) {
+            const message = typeof data.detail === "string" ? data.detail : "Could not check FDA drug labels. Try again.";
+            setLabelMessage(labelError, message);
+            labelRetry.classList.remove("hidden");
+            return;
+        }
+        renderLabelResults(data);
+    } catch {
+        if (pendingLabelCheck !== controller) return;
+        const message = controller.signal.aborted
+            ? "The FDA label check timed out. Try again."
+            : "Could not check FDA drug labels. Check your connection and try again.";
+        setLabelMessage(labelError, message);
+        labelRetry.classList.remove("hidden");
+    } finally {
+        window.clearTimeout(timeout);
+        if (pendingLabelCheck === controller) {
+            pendingLabelCheck = null;
+            labelCheckBtn.disabled = false;
+            setLabelMessage(labelStatus, "");
+        }
+    }
+}
+
+function renderAllergyMatches() {
+    if (!allergyNotice) return;
+    const allergies = new Set(profileAllergies.filter((name) => typeof name === "string")
+        .map((name) => name.trim().toLowerCase()));
+    const matches = new Map();
+    for (const { name } of meds) {
+        const key = name.trim().toLowerCase();
+        if (allergies.has(key)) matches.set(key, name);
+    }
+    let message = matches.size ? `Allergy match: ${[...matches.values()].join(", ")}` : "";
+    if (allergyLookupFailed) message = "Could not load this profile's allergy list.";
+    setLabelMessage(allergyNotice, message);
+}
+
+if (labelCheckBtn) {
+    labelCheckBtn.addEventListener("click", checkLabelInteractions);
+    labelRetry.addEventListener("click", checkLabelInteractions);
+
+    if (demoActive) {
+        profileAllergies = getDemoProfiles().find(({ id }) => id === activeProfile?.id)?.allergies ?? [];
+        renderAllergyMatches();
+    } else if (activeProfile) {
+        onAuthStateChanged(auth, async (user) => {
+            profileAllergies = [];
+            allergyLookupFailed = false;
+            renderAllergyMatches();
+            if (!user) return;
+            try {
+                const { doc, getDoc, getFirestore } = await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js");
+                const profile = await getDoc(doc(getFirestore(app), "users", user.uid, "profiles", activeProfile.id));
+                if (auth.currentUser?.uid !== user.uid || getActiveProfile()?.id !== activeProfile.id) return;
+                const allergies = profile.data()?.allergies;
+                profileAllergies = Array.isArray(allergies) ? allergies : [];
+                renderAllergyMatches();
+            } catch {
+                if (auth.currentUser?.uid === user.uid && getActiveProfile()?.id === activeProfile.id) {
+                    allergyLookupFailed = true;
+                    renderAllergyMatches();
+                }
+            }
+        });
+    }
+}
+
+/* ------------ LEGACY API CALL / DEMO COMPARISON ------------ */
 const checkBtn = document.getElementById("checkInteractionsBtn");
-const resultsBox = document.getElementById("resultsSection");
-const resultsList = document.getElementById("resultsList");
 
 function showDemoResult(drug1, drug2, entry) {
     const card = document.createElement("div");
@@ -349,7 +525,7 @@ function showDemoResult(drug1, drug2, entry) {
 if (checkBtn) {
     checkBtn.addEventListener("click", async () => {
 
-        resultsList.innerHTML = "";
+        resultsList.textContent = "";
         resultsBox.classList.remove("hidden");
 
         if (meds.length < 2) {
@@ -433,13 +609,13 @@ function showResult(d) {
     const card = document.createElement("div");
     card.className = "interaction-card";
 
-    card.innerHTML = `
-        <h3>${d.drug1} + ${d.drug2}</h3>
-        <p><strong>Risk:</strong> ${d.interaction_level}</p>
-        <p><strong>Similarity:</strong> ${d.similarity.toFixed(3)}</p>
-        <p><strong>BioBERT:</strong> ${d.bio_bert_message}</p>
-        <p><strong>FLAN Explanation:</strong> ${d.flan_explanation}</p>
-    `;
+    card.append(
+        resultText("h3", `${d.drug1} + ${d.drug2}`),
+        resultText("p", `Risk: ${d.interaction_level}`),
+        resultText("p", `Similarity: ${d.similarity.toFixed(3)}`),
+        resultText("p", `BioBERT: ${d.bio_bert_message}`),
+        resultText("p", `FLAN Explanation: ${d.flan_explanation}`)
+    );
 
     resultsList.appendChild(card);
 }
@@ -449,9 +625,7 @@ function showError(message) {
     card.className = "interaction-card";
     card.style.border = "2px solid red";
 
-    card.innerHTML = `
-        <p><strong>Error:</strong> ${message}</p>
-    `;
+    card.append(resultText("p", `Error: ${message}`));
 
     resultsList.appendChild(card);
 }
@@ -464,7 +638,7 @@ if (clearBtn) {
         meds = [];
         syncDemoMeds();
         renderList();
-        resultsList.innerHTML = "";
+        resultsList.textContent = "";
         resultsBox.classList.add("hidden");
     });
 }

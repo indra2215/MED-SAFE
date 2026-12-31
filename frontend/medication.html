@@ -91,7 +91,7 @@
 
             <div class="form-group">
                 <label for="medName">Medication Name</label>
-                <input type="text" id="medName" list="demoMedSuggestions" placeholder="e.g. Paracetamol"/>
+                <input type="text" id="medName" list="demoMedSuggestions" maxlength="60" placeholder="e.g. Paracetamol"/>
                 <datalist id="demoMedSuggestions">
                     <option value="Aspirin"></option>
                     <option value="Atorvastatin"></option>
@@ -139,9 +139,10 @@
 
             <h3 style="margin-top:30px;">Your Medicines</h3>
             <div id="medList"></div>
+            <p id="labelAllergyNotice" role="status" class="hidden"></p>
 
             <div class="form-actions">
-                <button id="checkInteractionsBtn" class="btn btn-success btn-lg">
+                <button id="checkLabelInteractionsBtn" class="btn btn-success btn-lg">
                     Check Interactions
                 </button>
                 <button id="clearAllBtn" class="btn btn-outline">
@@ -154,6 +155,10 @@
         <div id="resultsSection" class="med-box hidden">
             <h2>Interaction Results</h2>
             <div id="resultsList"></div>
+            <p id="labelCheckStatus" role="status" class="hidden"></p>
+            <p id="labelCheckError" role="alert" class="profiles-error-box hidden"></p>
+            <button id="labelCheckRetry" type="button" class="btn btn-outline hidden">Try again</button>
+            <p id="labelCheckDisclaimer" class="disclaimer hidden">Based on FDA label text. Not a complete or certified interaction database.</p>
         </div>
 
     </div>
