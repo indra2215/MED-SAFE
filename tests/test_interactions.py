@@ -1,0 +1,164 @@
+import asyncio
+import unittest
+from contextlib import ExitStack
+from datetime import datetime
+from unittest.mock import patch
+
+import httpx
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from backend import interactions
+
+
+def label(generic, *, brand="", classes=(), text=""):
+    return {
+        "openfda": {
+            "generic_name": [generic],
+            "brand_name": [brand] if brand else [],
+            "pharm_class_epc": list(classes),
+            "substance_name": [generic],
+        },
+        "drug_interactions": [text] if text else [],
+        "set_id": f"test-{generic.lower()}",
+    }
+
+
+class LabelCheckTests(unittest.TestCase):
+    def setUp(self):
+        interactions.cache.clear()
+        interactions.request_times.clear()
+        self.addCleanup(interactions.cache.clear)
+        self.addCleanup(interactions.request_times.clear)
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        app = FastAPI()
+        app.include_router(interactions.router)
+        self.client = stack.enter_context(TestClient(app))
+        self.lookups = []
+        self.labels = {}
+
+        def respond(request):
+            self.assertEqual(str(request.url.copy_with(query=None)), interactions.LABEL_URL)
+            self.assertEqual(set(request.url.params), {"search", "limit"})
+            search = request.url.params["search"]
+            name = search.split('"')[1].lower()
+            self.lookups.append(name)
+            if name not in self.labels:
+                return httpx.Response(404, json={"error": {"code": "NOT_FOUND"}})
+            records = self.labels[name]
+            if isinstance(records, int):
+                return httpx.Response(records, json={"error": {"code": "UNAVAILABLE"}})
+            return httpx.Response(200, json={"results": records})
+
+        stack.enter_context(patch.object(
+            interactions, "openfda_client",
+            lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond)),
+        ))
+
+    def check(self, *names):
+        response = self.client.post("/interactions/check", json={"drugs": names})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def test_label_mention_preserves_original_text_and_provenance(self):
+        text = "TestBeta is contraindicated in this fixture."
+        self.labels = {
+            "testalpha": [label("TestAlpha", brand="Fixture Brand", text=f"Fixture heading. {text} Unrelated text.")],
+            "testbeta": [label("TestBeta")],
+        }
+        data = self.check("TestAlpha", "TestBeta")
+        result = data["pairs"][0]
+        self.assertEqual(result["status"], "label_mention")
+        self.assertEqual(result["source"], "FDA drug label (openFDA)")
+        self.assertTrue(result["flagged_contraindicated"])
+        self.assertEqual(result["labelDrug"], ["Fixture Brand"])
+        self.assertEqual(result["excerpts"], [
+            {"labelDrug": "Fixture Brand", "text": text, "labelSetId": "test-testalpha"}
+        ])
+        self.assertIsNotNone(datetime.fromisoformat(data["fetchedAt"]).tzinfo)
+
+    def test_no_mention_does_not_match_substrings_or_blank_sections(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha", text="TestBetaSuffix appears only as a longer name.")],
+            "testbeta": [label("TestBeta")],
+        }
+        result = self.check("TestAlpha", "TestBeta")["pairs"][0]
+        self.assertEqual(result["status"], "not_found_in_labels")
+        self.assertEqual(result["message"], interactions.NO_MENTION)
+        self.assertEqual(result["excerpts"], [])
+        self.assertFalse(result["flagged_contraindicated"])
+
+    def test_unknown_drug_is_reported_separately(self):
+        self.labels = {"testalpha": [label("TestAlpha")]}
+        data = self.check("TestAlpha", "TestBtea")
+        self.assertEqual(data["unknownDrugs"], [{"status": "drug_not_found", "name": "TestBtea"}])
+        self.assertEqual(data["pairs"], [])
+        self.assertCountEqual(self.lookups, ["testalpha", "testbtea"])
+
+    def test_brand_and_plural_class_are_compared_in_both_directions(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha", brand="Brand Alpha", text="The fixture mentions, e.g. Sample-Class Drugs.")],
+            "brand beta": [label("TestBeta", brand="Brand Beta", classes=("Sample-Class Drug [EPC]",),
+                                 text="Brand Alpha also appears here.")],
+        }
+        pair = self.check("TestAlpha", "Brand Beta")["pairs"][0]
+        self.assertEqual(pair["labelDrug"], ["Brand Alpha", "Brand Beta"])
+        self.assertEqual([entry["text"] for entry in pair["excerpts"]], [
+            "The fixture mentions, e.g. Sample-Class Drugs.",
+            "Brand Alpha also appears here.",
+        ])
+
+    def test_partial_brand_and_combination_generic_do_not_resolve(self):
+        self.labels = {
+            "testalpha": [label("TestAlpha and TestGamma", brand="TestAlpha Plus")],
+            "testbeta": [label("TestBeta")],
+            "brand": [label("TestBeta", brand="Brand Beta")],
+        }
+        data = self.check("TestAlpha", "TestBeta", "Brand")
+        self.assertEqual(data["unknownDrugs"], [
+            {"status": "drug_not_found", "name": "TestAlpha"},
+            {"status": "drug_not_found", "name": "Brand"},
+        ])
+
+    def test_openfda_outage_returns_json_and_retries_once(self):
+        self.labels = {"testalpha": 503, "testbeta": [label("TestBeta")]}
+        response = self.client.post("/interactions/check", json={"drugs": ["TestAlpha", "TestBeta"]})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(response.json(), {"detail": "FDA drug labels are temporarily unavailable. Try again later."})
+        self.assertEqual(self.lookups.count("testalpha"), 2)
+        self.assertNotIn("testalpha", interactions.cache)
+
+    def test_timeout_is_retried_once(self):
+        attempts = []
+
+        async def stall(request):
+            attempts.append(str(request.url))
+            await asyncio.sleep(60)
+
+        with (
+            patch.object(interactions, "LOOKUP_TIMEOUT", 0.01),
+            patch.object(interactions, "openfda_client",
+                         lambda: httpx.AsyncClient(transport=httpx.MockTransport(stall))),
+        ):
+            response = self.client.post("/interactions/check", json={"drugs": ["TestAlpha", "TestBeta"]})
+        self.assertEqual(response.status_code, 503)
+        self.assertEqual(len(attempts), 4)
+
+    def test_control_characters_are_stripped_and_cache_is_used(self):
+        self.labels = {"testalpha": [label("TestAlpha")]}
+        first = self.check("  Test\u0000Alpha ", "TestBeta")
+        second = self.check("testalpha", "testbeta")
+        self.assertEqual(first["fetchedAt"], second["fetchedAt"])
+        self.assertCountEqual(self.lookups, ["testalpha", "testbeta"])
+
+    def test_invalid_inputs_and_rate_limit(self):
+        for names in (["Only one"], ["TestAlpha"] * 11, ["TestAlpha", "x" * 61], ["TestAlpha", "\u0001x"]):
+            response = self.client.post("/interactions/check", json={"drugs": names})
+            self.assertEqual(response.status_code, 422)
+        with patch.object(interactions, "REQUESTS_PER_MINUTE", 1):
+            self.check("TestAlpha", "TestBeta")
+            response = self.client.post("/interactions/check", json={"drugs": ["TestAlpha", "TestBeta"]})
+        self.assertEqual(response.status_code, 429)
+        self.assertIn("Retry-After", response.headers)
+        self.assertCountEqual(self.lookups, ["testalpha", "testbeta"])

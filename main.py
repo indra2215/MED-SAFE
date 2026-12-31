@@ -1,9 +1,11 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
+from backend.interactions import router as interactions_router
 from model_utils import check_interaction
 
 app = FastAPI()
+app.include_router(interactions_router)
 
 # Allow all origins
 app.add_middleware(
